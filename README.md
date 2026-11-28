@@ -1,0 +1,62 @@
+# GF2M — EECE 455/632 Project 2
+
+A standalone educational desktop calculator for polynomial-basis arithmetic in **GF(2^m)**, for **m = 2 through 8**. Implements precisely the irreducible polynomials prescribed in the Fall 2026 course project list.
+
+## Quick start (macOS / Windows / Linux)
+
+1. Install Python 3.10 or later from python.org. For macOS, use the python.org installer with Tk support if your installed Python lacks Tkinter.
+2. Extract the ZIP file.
+3. Open Terminal in the project folder.
+4. Run `python3 app.py` (on Windows, `py app.py` or `python app.py`).
+
+No `pip install` or external Python packages are needed to run the program.
+
+## How to use
+
+The window is a calm, light utility in the style of the macOS Calculator: the calculation on the left, the worked steps on the right. Everything recalculates as you type; there is no Calculate button.
+
+1. **Field and format** (top right): pick the degree m from 2 to 8, and Hex or Binary. The field's irreducible polynomial p(x) is shown next to the app name. Switching format converts what you have already typed.
+2. **Operation**: pick +, −, ×, ÷, A⁻¹ or mod p. The line underneath says what it computes. For A⁻¹ and mod p, B is greyed out (it isn't used) but stays in place, so nothing on screen moves.
+3. **A and B**: type the values. The polynomial each one represents is shown under it. Typing `+ - * /` in A picks that operation and jumps to B, like a calculator. For field arithmetic A and B must fit in m bits; **mod p** accepts any length.
+4. **Result**: the expression, the answer in large type, and the other format and polynomial under it.
+5. **Steps**: the working as done by hand: the XOR column for addition and subtraction, the shifted partial products of the carry-less multiplication, each `p(x)·xᵏ` cancellation of the reduction, and the extended-Euclidean table (q, r, t per row) for inverses and division.
+
+The **Try an example** buttons load the presentation script in one click: 57 × 83, 53⁻¹, 57 ÷ 83, 1FFFF mod p and 57 ÷ 0.
+
+Mistakes are explained under the input that caused them (a non-hex digit, a value too large for the field, inverse of 0, division by 0), with the field outlined in red; the answer and steps stay blank until it is fixed. Keyboard: Tab moves between controls, the arrow keys move within a segmented control.
+
+**Examples:** In GF(2^8), `57 × 83 = C1`; the inverse of `53` is `CA`. In this field the modulus is `x^8 + x^4 + x^3 + x + 1`.
+
+## Algorithms
+
+- Elements are represented as nonnegative integers; the binary bits encode polynomial coefficients over GF(2).
+- Addition and subtraction use bitwise XOR.
+- Multiplication uses carryless polynomial multiplication followed by polynomial long-division remainder.
+- Reduction uses repeated cancellation of leading terms with the modulus.
+- Inverses use the polynomial extended Euclidean algorithm.
+- Division is multiplication by the inverse of the denominator.
+
+## Project structure
+
+- `app.py` — Tkinter GUI (pure Python standard library)
+- `PRODUCT.md`, `DESIGN.md` — who the interface is for and the design system it follows
+- `gf2m.py` — mathematical implementation (separate from GUI)
+- `test_gf2m.py` — unit and randomized property tests
+- `REPORT_v2.pdf` — written technical report
+- `PRESENTATION_v2.pptx` — slide deck for the live presentation
+
+## Testing
+
+Run `python3 -m unittest -v test_gf2m` (14 tests, about 1 second). The suite includes:
+
+- **Exhaustive comparison with an independent reference implementation**, written from the assignment's polynomial list and sharing no code with `gf2m.py` (shift-and-reduce multiplication, bit-by-bit reduction, brute-force search for inverses and quotients). Every operand pair of all seven fields (87,376 pairs) is checked for +, −, ×, ÷, plus every inverse, uniqueness of inverses and quotients, and reduction of all inputs below 2^12 and 500 random 200-bit polynomials per field.
+- Checks that the step-by-step explanations give the same answers as the direct operations and reproduce the AES worked examples.
+- FIPS-197 reference values, randomized algebraic properties, input parsing, and error handling.
+
+## Submission and presentation recommendations
+
+Verify that your instructor approves Project 2 and check whether a particular report format, programming language, or live demonstration is required. Run the GUI on the computer you will use for your presentation. Demonstrate hexadecimal multiply, inverse, division, modulo reduction, and binary mode. Be ready to explain XOR, modular reduction, and why zero has no inverse.
+
+## Scope and security
+
+This is an **educational polynomial arithmetic tool**, not a production cryptographic library. It does not implement AES encryption, authentication, or key storage.

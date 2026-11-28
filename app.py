@@ -1,0 +1,667 @@
+"""GF2M: polynomial arithmetic in GF(2^m), m = 2..8 (EECE 455/632 Project 2).
+
+Run with: python3 app.py   (standard library only; macOS, Windows, Linux)
+
+A calm, light utility in the spirit of the macOS Calculator and System Settings:
+pick an operation, type A and B, read the answer; the worked steps sit beside it.
+Everything recalculates as you type.
+"""
+import math
+import re
+import sys
+import tkinter as tk
+from tkinter import font as tkfont
+
+from gf2m import Field, polynomial, parse_input
+
+# Palette: warm light greys and charcoal (never pure black or white) to keep glare low.
+WINDOW = '#F2F2F0'     # window background
+CARD = '#FCFCFB'       # card surface
+TEXT = '#2E3033'       # primary text, 12.9:1 on CARD
+TEXT2 = '#6B6E73'      # secondary text, 5.0:1 on CARD
+TEXT3 = '#9A9DA1'      # placeholders and disabled
+HAIR = '#E2E2DF'       # hairlines and card borders
+TRACK = '#E9E9E6'      # segmented-control track
+THUMB_EDGE = '#D3D3CF'
+CODE_BG = '#F3F3F0'    # step blocks
+CODE_RULE = '#D8D8D4'
+ACCENT = '#2F6BD8'     # focus and the answer, 5.0:1 on CARD
+ACCENT_SOFT = '#BCD0F5'
+ERROR = '#C2453B'
+ERROR_SOFT = '#F6D9D6'
+
+OPERATIONS = [  # key, label on the control, caption under it
+    ('add', '+', 'Addition: A + B, which is bitwise XOR'),
+    ('subtract', '−', 'Subtraction: A − B, the same as addition in GF(2ᵐ)'),
+    ('multiply', '×', 'Multiplication: A × B mod p(x)'),
+    ('divide', '÷', 'Division: A × B⁻¹ mod p(x)'),
+    ('inverse', 'A⁻¹', 'Inverse: the A⁻¹ with A × A⁻¹ = 1'),
+    ('reduce', 'mod p', 'Reduction: A mod p(x), A can be any length'),
+]
+CAPTION = {k: c for k, _, c in OPERATIONS}
+SYMBOL = {'add': '+', 'subtract': '−', 'multiply': '×', 'divide': '÷'}
+UNARY = {'inverse', 'reduce'}
+EXAMPLES = [  # the live-demo script from the report, all in GF(2^8), hexadecimal
+    ('57 × 83', 'multiply', '57', '83'),
+    ('53⁻¹', 'inverse', '53', None),
+    ('57 ÷ 83', 'divide', '57', '83'),
+    ('1FFFF mod p', 'reduce', '1FFFF', None),
+    ('57 ÷ 0', 'divide', '57', '0'),
+]
+
+_SUP = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
+
+
+def pretty(text):
+    """x^13 -> x¹³ and ^(-1) -> ⁻¹."""
+    text = text.replace('^(-1)', '⁻¹')
+    return re.sub(r'\^(\d+)', lambda g: g.group(1).translate(_SUP), text)
+
+
+def sup(n):
+    return str(n).translate(_SUP)
+
+
+def round_rect(canvas, x1, y1, x2, y2, r, fill='', outline='', width=1, tags=()):
+    """A crisp rounded rectangle (Tk has no native one), drawn as ONE plain polygon whose corners
+    are traced point by point. Tk's smoothed polygon wobbles on long edges, and separate arc and
+    rectangle pieces leave hairline seams where they meet."""
+    x1, y1, x2, y2 = round(x1), round(y1), round(x2), round(y2)
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = []
+    for cx, cy, start in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0), (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+        for k in range(9):   # 8 segments per quarter circle
+            angle = math.radians(start + k * 90 / 8)
+            pts += [cx + r * math.cos(angle), cy + r * math.sin(angle)]
+    return canvas.create_polygon(pts, fill=fill, outline=outline, width=width, tags=tags)
+
+
+def pick_font(root, names, fallback):
+    installed = {f.lower(): f for f in tkfont.families(root)}
+    return next((installed[n.lower()] for n in names if n.lower() in installed), fallback)
+
+
+class Card(tk.Canvas):
+    """A soft white rounded card on the window background. Put content in .inner.
+    With fill=True the inner frame takes the card's full height (for the Steps card)."""
+
+    def __init__(self, parent, pad=20, fill=False):
+        super().__init__(parent, bg=WINDOW, highlightthickness=0, bd=0, height=40)
+        self.pad, self.fill = pad, fill
+        self.inner = tk.Frame(self, bg=CARD)
+        self.win = self.create_window(pad, pad, window=self.inner, anchor='nw')
+        self.bind('<Configure>', self._layout)
+        if not fill:
+            self.inner.bind('<Configure>', self._fit)
+
+    def _layout(self, e):
+        self.delete('shape')
+        round_rect(self, 0, 0, e.width - 1, e.height - 1, 12, fill=CARD, outline=HAIR, tags='shape')
+        self.tag_lower('shape')
+        self.itemconfig(self.win, width=max(1, e.width - 2 * self.pad))
+        if self.fill:
+            self.itemconfig(self.win, height=max(1, e.height - 2 * self.pad))
+
+    def _fit(self, _e):
+        want = self.inner.winfo_reqheight() + 2 * self.pad
+        if int(self.cget('height')) != want:
+            self.config(height=want)
+
+
+class Segmented(tk.Canvas):
+    """A macOS-style segmented control: grey track, raised white thumb on the chosen item.
+    Click, or Tab to it and use the arrow keys."""
+
+    def __init__(self, parent, items, command, font, bg=CARD, height=34, width=None):
+        super().__init__(parent, bg=bg, highlightthickness=0, bd=0, height=height,
+                         width=width or 200, takefocus=1, cursor='hand2')
+        self.items, self.command, self.font = items, command, font
+        self.value, self.hover, self.h = items[0][0], None, height
+        self.bind('<Configure>', lambda e: self.redraw())
+        self.bind('<Button-1>', self._click)
+        self.bind('<Motion>', self._motion)
+        self.bind('<Leave>', lambda e: self._set_hover(None))
+        self.bind('<FocusIn>', lambda e: self.redraw())
+        self.bind('<FocusOut>', lambda e: self.redraw())
+        self.bind('<Left>', lambda e: self._step(-1))
+        self.bind('<Right>', lambda e: self._step(1))
+
+    def set(self, value):
+        self.value = value
+        self.redraw()
+
+    def choose(self, value):
+        if value != self.value:
+            self.set(value)
+            self.command(value)
+
+    def _index_at(self, x):
+        w = self.winfo_width()
+        return max(0, min(len(self.items) - 1, int((x - 3) // ((w - 8) / len(self.items)))))
+
+    def _click(self, e):
+        self.focus_set()
+        self.choose(self.items[self._index_at(e.x)][0])
+
+    def _motion(self, e):
+        self._set_hover(self._index_at(e.x))
+
+    def _set_hover(self, i):
+        if i != self.hover:
+            self.hover = i
+            self.redraw()
+
+    def _step(self, d):
+        keys = [v for v, *_ in self.items]
+        self.choose(keys[(keys.index(self.value) + d) % len(keys)])
+
+    def redraw(self):
+        self.delete('all')
+        w, h = self.winfo_width(), self.h
+        if w < 10:
+            return
+        focused = self.focus_get() is self
+        round_rect(self, 0, 0, w - 1, h - 1, 9, fill=TRACK, outline=ACCENT if focused else '',
+                   width=2 if focused else 1)
+        seg = (w - 8) / len(self.items)   # thumbs span 3 .. w-5: a visible 3px inset at both ends
+        for i, (value, label, *_) in enumerate(self.items):
+            x1, x2 = 3 + i * seg, 3 + (i + 1) * seg
+            selected = value == self.value
+            if selected:
+                round_rect(self, x1, 3, x2, h - 4, 7, fill=CARD, outline=THUMB_EDGE)
+            elif i and self.items[i - 1][0] != self.value:
+                self.create_line(x1, 10, x1, h - 10, fill=THUMB_EDGE)
+            color = TEXT if selected or i == self.hover else TEXT2
+            self.create_text((x1 + x2) / 2, h / 2 - 1, text=label, font=self.font, fill=color)
+
+
+class Pill(tk.Canvas):
+    """A small rounded button (used for the demo examples)."""
+
+    def __init__(self, parent, text, command, font, bg=WINDOW):
+        f = tkfont.Font(parent, font=font)
+        w, h = f.measure(text) + 28, f.metrics('linespace') + 14
+        super().__init__(parent, bg=bg, width=w, height=h, highlightthickness=0, bd=0,
+                         takefocus=1, cursor='hand2')
+        self.text, self.font, self.command, self.w, self.h, self.hover = text, font, command, w, h, False
+        self.bind('<Button-1>', lambda e: command())
+        for key in ('<space>', '<Return>'):
+            self.bind(key, lambda e: command())
+        self.bind('<Enter>', lambda e: self._set(True))
+        self.bind('<Leave>', lambda e: self._set(False))
+        self.bind('<FocusIn>', lambda e: self.redraw())
+        self.bind('<FocusOut>', lambda e: self.redraw())
+        self.redraw()
+
+    def _set(self, hover):
+        self.hover = hover
+        self.redraw()
+
+    def redraw(self):
+        self.delete('all')
+        focused = self.focus_get() is self
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=TRACK if self.hover else CARD,
+                   outline=ACCENT if focused else THUMB_EDGE, width=2 if focused else 1)
+        self.create_text(self.w / 2, self.h / 2, text=self.text, font=self.font, fill=TEXT)
+
+
+class InputField(tk.Canvas):
+    """A rounded text field: grey hairline at rest, blue ring when focused, red when invalid."""
+
+    def __init__(self, parent, var, font, height=42):
+        super().__init__(parent, bg=CARD, highlightthickness=0, bd=0, height=height)
+        self.h, self.state = height, 'normal'
+        self.entry = tk.Entry(self, textvariable=var, font=font, bg=CARD, fg=TEXT, relief='flat', bd=0,
+                              highlightthickness=0, insertbackground=TEXT, selectbackground=ACCENT_SOFT,
+                              selectforeground=TEXT, disabledbackground=CODE_BG, disabledforeground=TEXT3)
+        self.win = self.create_window(14, height / 2, window=self.entry, anchor='w')
+        self.bind('<Configure>', lambda e: self.redraw())
+        self.entry.bind('<FocusIn>', lambda e: self.redraw())
+        self.entry.bind('<FocusOut>', lambda e: self.redraw())
+        self.bind('<Button-1>', lambda e: self.entry.focus_set())
+
+    def set_state(self, state):
+        if state != self.state:
+            self.state = state
+            self.entry.config(state='disabled' if state == 'disabled' else 'normal')
+            self.redraw()
+
+    def redraw(self):
+        self.delete('ring')
+        w, h = self.winfo_width(), self.h
+        if w < 10:
+            return
+        focused = self.focus_get() is self.entry
+        if self.state == 'disabled':
+            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=CODE_BG, outline=HAIR, tags='ring')
+        elif self.state == 'error':
+            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=ERROR_SOFT, outline='', tags='ring')
+            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=CARD, outline=ERROR, width=2, tags='ring')
+        elif focused:
+            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=ACCENT_SOFT, outline='', tags='ring')
+            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=CARD, outline=ACCENT, width=2, tags='ring')
+        else:
+            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=CARD, outline=THUMB_EDGE, tags='ring')
+        self.tag_lower('ring')
+        self.itemconfig(self.win, width=w - 28)
+
+
+def wrap_to_width(label):
+    """Wrap a label's text at the width it actually gets, not at a guessed pixel count."""
+    label.bind('<Configure>', lambda e: label.config(wraplength=max(1, e.width - 2)))
+
+
+def autohide(scrollbar, **grid):
+    """A scroll command that shows the scrollbar only while the content overflows."""
+    def command(first, last):
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            scrollbar.grid_remove()
+        else:
+            scrollbar.grid(**grid)
+        scrollbar.set(first, last)
+    return command
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        if sys.platform == 'darwin':
+            # Tk on macOS maps 1pt to 1px; use the 96-dpi mapping so sizes match Windows/Linux
+            try:
+                if float(self.tk.call('tk', 'scaling')) < 1.3:
+                    self.tk.call('tk', 'scaling', 96 / 72)
+            except tk.TclError:
+                pass
+        self.title('GF2M')
+        try:   # keep the title bar light even when macOS is in dark mode
+            self.tk.call('::tk::unsupported::MacWindowStyle', 'appearance', self._w, 'aqua')
+        except tk.TclError:
+            pass
+        self.configure(bg=WINDOW)
+        self.geometry('1280x740')
+        self.minsize(1180, 700)
+        sans = tkfont.nametofont('TkDefaultFont').actual()['family']   # SF Pro / Segoe UI / DejaVu Sans
+        mono = pick_font(self, ('SF Mono', 'Menlo', 'Consolas', 'DejaVu Sans Mono', 'Liberation Mono'), 'TkFixedFont')
+        self.f = {
+            'app': (sans, 19, 'bold'), 'subtitle': (sans, 12), 'label': (sans, 12, 'bold'),
+            'body': (sans, 13), 'small': (sans, 12), 'seg': (sans, 13), 'seg_op': (sans, 15),
+            'card_title': (sans, 18, 'bold'), 'entry': (mono, 16), 'expr': (sans, 14),
+            'answer': (sans, 40), 'step': (sans, 13, 'bold'), 'prose': (sans, 13),
+            'code': (mono, 13), 'code_b': (mono, 13, 'bold'),
+        }
+        self.mono = mono
+        self.m, self.mode, self.op = 8, 'Hexadecimal', 'multiply'
+        self.a = tk.StringVar(value='57')
+        self.b = tk.StringVar(value='83')
+        self._pending = None
+        self._build()
+        for var in (self.a, self.b):
+            var.trace_add('write', lambda *_: self.schedule())
+        self.compute()
+        self.field_a.entry.focus_set()
+        self.field_a.entry.icursor('end')
+
+    def label(self, parent, text='', font='body', fg=TEXT, **kw):
+        for key, value in (('padx', 0), ('bd', 0), ('highlightthickness', 0)):
+            kw.setdefault(key, value)   # no hidden padding, so text edges line up with the controls
+        return tk.Label(parent, text=text, font=self.f[font], bg=parent.cget('bg'), fg=fg, **kw)
+
+    # ---- layout ------------------------------------------------------------
+    def _build(self):
+        page = tk.Frame(self, bg=WINDOW, padx=28, pady=20)
+        page.pack(fill='both', expand=True)
+
+        bar = tk.Frame(page, bg=WINDOW)
+        bar.pack(fill='x', pady=(0, 18))
+        self.label(bar, 'GF2M', 'app').pack(side='left')
+        self.modulus_label = self.label(bar, '', 'subtitle', TEXT2)
+        self.modulus_label.pack(side='left', padx=(14, 0), pady=(4, 0))
+        self.format_seg = Segmented(bar, [('Hexadecimal', 'Hex'), ('Binary', 'Binary')], self.set_mode,
+                                    self.f['seg'], bg=WINDOW, width=170)
+        self.format_seg.pack(side='right')
+        self.label(bar, 'Format', 'small', TEXT2).pack(side='right', padx=(26, 10))
+        self.field_seg = Segmented(bar, [(m, str(m)) for m in range(2, 9)], self.set_field,
+                                   self.f['seg'], bg=WINDOW, width=290)
+        self.field_seg.pack(side='right')
+        self.label(bar, 'Field  m =', 'small', TEXT2).pack(side='right', padx=(0, 10))
+
+        body = tk.Frame(page, bg=WINDOW)
+        body.pack(fill='both', expand=True)
+        body.grid_columnconfigure(0, minsize=470, weight=0)
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(0, weight=1)
+        left = tk.Frame(body, bg=WINDOW, width=470)
+        left.grid(row=0, column=0, sticky='nsew', padx=(0, 20))
+        right = tk.Frame(body, bg=WINDOW)
+        right.grid(row=0, column=1, sticky='nsew')
+        self._build_calculation(left)
+        self._build_result(left)
+        self._build_examples(left)
+        self._build_steps(right)
+
+        self.field_seg.set(self.m)
+        self.format_seg.set(self.mode)
+        self.op_seg.set(self.op)
+
+    def _build_calculation(self, parent):
+        card = Card(parent)
+        card.pack(fill='x')
+        c = card.inner
+        self.op_seg = Segmented(c, [(k, lab) for k, lab, _ in OPERATIONS], self.set_operation,
+                                self.f['seg_op'], height=38)
+        self.op_seg.pack(fill='x')
+        self.op_caption = self.label(c, '', 'body', TEXT2, anchor='w')
+        self.op_caption.pack(fill='x', pady=(8, 0))
+        tk.Frame(c, bg=HAIR, height=1).pack(fill='x', pady=(14, 12))
+        self.row_a, self.field_a, self.hint_a, self.note_a, _ = self._operand(c, 'A', self.a)
+        self.row_b, self.field_b, self.hint_b, self.note_b, head_b = self._operand(c, 'B', self.b)
+        swap = self.swap_label = self.label(head_b, 'Swap A and B', 'small', ACCENT, cursor='hand2', takefocus=1)
+        swap.pack(side='right', padx=(0, 14))
+        # keyboard focus shows as an underline, like a native text link (no square box)
+        swap.bind('<FocusIn>', lambda e: swap.config(font=self.f['small'] + ('underline',)))
+        swap.bind('<FocusOut>', lambda e: swap.config(font=self.f['small']))
+        for seq in ('<Button-1>', '<space>', '<Return>'):
+            swap.bind(seq, lambda e: self.swap())
+        for key, op in (('<plus>', 'add'), ('<minus>', 'subtract'), ('<asterisk>', 'multiply'),
+                        ('<slash>', 'divide')):
+            self.field_a.entry.bind(key, lambda e, op=op: self._operator_key(op))
+
+    def _operand(self, parent, name, var):
+        row = tk.Frame(parent, bg=CARD)
+        row.pack(fill='x', pady=(0, 10 if name == 'A' else 0))
+        head = tk.Frame(row, bg=CARD)
+        head.pack(fill='x')
+        name_label = self.label(head, name, 'label')
+        name_label.pack(side='left')
+        hint = self.label(head, '', 'small', TEXT2)
+        hint.pack(side='right')
+        field = InputField(row, var, self.f['entry'])
+        field.pack(fill='x', pady=(6, 0))
+        # A's note reserves two lines (a long "mod p" polynomial); B's one, so the card has no dead space
+        note = self.label(row, '', 'small', TEXT2, anchor='nw', justify='left', height=2 if name == 'A' else 1)
+        note.pack(fill='x', pady=(5, 0))
+        wrap_to_width(note)
+        if name == 'B':
+            self.b_name = name_label
+        return row, field, hint, note, head
+
+    def _build_result(self, parent):
+        card = Card(parent)
+        card.pack(fill='x', pady=(16, 0))
+        c = card.inner
+        self.expr_label = self.label(c, '', 'expr', TEXT2, anchor='w')
+        self.expr_label.pack(fill='x')
+        self.answer_label = self.label(c, '', 'answer', ACCENT, anchor='w')
+        self.answer_label.pack(fill='x')
+        self.answer_note = self.label(c, '', 'body', TEXT2, anchor='w', justify='left')
+        self.answer_note.pack(fill='x')
+        wrap_to_width(self.answer_note)
+
+    def _build_examples(self, parent):
+        box = tk.Frame(parent, bg=WINDOW)
+        box.pack(fill='x', pady=(18, 0))
+        self.label(box, 'Try an example', 'small', TEXT2, anchor='w').pack(fill='x', pady=(0, 8))
+        row = tk.Frame(box, bg=WINDOW)
+        row.pack(fill='x')
+        for text, op, a, b in EXAMPLES:
+            Pill(row, text, lambda op=op, a=a, b=b: self.load_example(op, a, b), self.f['small']).pack(
+                side='left', padx=(0, 8))
+
+    def _build_steps(self, parent):
+        card = Card(parent, pad=22, fill=True)
+        card.pack(fill='both', expand=True)
+        c = card.inner
+        head = tk.Frame(c, bg=CARD)
+        head.pack(fill='x')
+        self.label(head, 'Steps', 'card_title').pack(side='left')
+        self.steps_title = self.label(head, '', 'body', TEXT2)
+        self.steps_title.pack(side='left', padx=(10, 0), pady=(2, 0))
+        frame = tk.Frame(c, bg=CARD)
+        frame.pack(fill='both', expand=True, pady=(12, 0))
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
+        ys = tk.Scrollbar(frame)
+        xs = tk.Scrollbar(frame, orient='horizontal')
+        t = self.work = tk.Text(frame, wrap='none', width=40, height=10, bg=CARD, fg=TEXT, relief='flat', bd=0,
+                                highlightthickness=0, padx=0, pady=0, cursor='arrow', insertwidth=0,
+                                selectbackground=ACCENT_SOFT, selectforeground=TEXT, font=self.f['prose'],
+                                yscrollcommand=autohide(ys, row=0, column=1, sticky='ns'),
+                                xscrollcommand=autohide(xs, row=1, column=0, sticky='ew'))
+        t.grid(row=0, column=0, sticky='nsew')
+        ys.config(command=t.yview)
+        xs.config(command=t.xview)
+        hang = tkfont.Font(self, font=self.f['step']).measure('Step 0   ')
+        t.tag_config('stepno', font=self.f['step'], foreground=TEXT2, wrap='word', lmargin2=hang, spacing1=2)
+        t.tag_config('title', font=self.f['step'], foreground=TEXT, wrap='word', lmargin2=hang, spacing1=2)
+        t.tag_config('desc', font=self.f['prose'], foreground=TEXT2, wrap='word', spacing1=3, spacing3=8)
+        t.tag_config('note', font=self.f['prose'], foreground=TEXT, wrap='word', spacing1=2, spacing3=2)
+        t.tag_config('prose', font=self.f['prose'], foreground=TEXT2, background=CODE_BG, lmargin1=14,
+                     lmargin2=14, lmargincolor=CODE_BG, wrap='word', spacing1=2, spacing3=4)
+        block = dict(background=CODE_BG, lmargin1=14, lmargincolor=CODE_BG, spacing1=1, spacing3=1)
+        t.tag_config('code', font=self.f['code'], foreground=TEXT, **block)
+        t.tag_config('code_dim', font=self.f['code'], foreground=TEXT2, **block)
+        t.tag_config('code_b', font=self.f['code_b'], foreground=TEXT, **block)
+        t.tag_config('code_out', font=self.f['code_b'], foreground=ACCENT, **block)
+        t.tag_config('th', font=self.f['code_b'], foreground=TEXT, **block)
+        t.tag_config('pad', font=(self.mono, 4), background=CODE_BG, lmargincolor=CODE_BG)
+        t.tag_config('rule', font=(self.mono, 1), background=CODE_RULE, lmargin1=14, lmargincolor=CODE_BG)
+        t.tag_config('gap', font=(self.mono, 9))
+        t.tag_config('empty', font=self.f['prose'], foreground=TEXT2, spacing1=4)
+
+    # ---- actions -----------------------------------------------------------
+    def schedule(self):
+        if self._pending:
+            self.after_cancel(self._pending)
+        self._pending = self.after(40, self.compute)
+
+    def set_field(self, m):
+        self.m = m
+        self.compute()
+
+    def set_operation(self, op):
+        self.op = op
+        self.compute()
+
+    def set_mode(self, mode):
+        """Rewrite A and B in the new format so the inputs stay the same polynomials."""
+        old, self.mode = self.mode, mode
+        for var in (self.a, self.b):
+            try:
+                var.set(self.fmt(parse_input(var.get(), old)))
+            except ValueError:
+                pass
+        self.format_seg.set(mode)
+        self.compute()
+
+    def fmt(self, value):
+        if self.mode != 'Binary':
+            return f'{value:X}'
+        width = self.m if value <= (1 << self.m) - 1 else 0   # field elements show all m bits
+        return format(value, f'0{width}b')
+
+    def _operator_key(self, op):
+        self.op_seg.choose(op)
+        self.field_b.entry.focus_set()
+        self.field_b.entry.select_range(0, 'end')
+        return 'break'
+
+    def swap(self):
+        if self.op in UNARY:          # B isn't used, so there is nothing to swap with
+            return
+        a, b = self.a.get(), self.b.get()
+        self.a.set(b)
+        self.b.set(a)
+
+    def load_example(self, op, a, b):
+        if self.mode != 'Hexadecimal':
+            self.set_mode('Hexadecimal')   # rewrites B too, so an operand the example leaves alone stays valid
+        self.m, self.op = 8, op
+        self.field_seg.set(8)
+        self.op_seg.set(op)
+        self.a.set(a)
+        if b is not None:
+            self.b.set(b)
+        self.compute()
+
+    # ---- calculation -------------------------------------------------------
+    def read_operand(self, text, name, field, any_degree):
+        """Return (value, error). Messages say what is wrong and how to fix it."""
+        s = text.strip().replace(' ', '').replace('_', '')
+        if not s:
+            return None, f'Enter a value for {name}.'
+        binary = self.mode == 'Binary'
+        digits = '01' if binary else '0123456789abcdefABCDEF'
+        body = s[2:] if s[:2].lower() == ('0b' if binary else '0x') else s
+        bad = next((c for c in body if c not in digits), None)
+        if bad is not None or not body:
+            allowed = 'only 0 and 1' if binary else '0–9 and A–F'
+            shown = f'“{bad}” isn’t' if bad is not None else 'That isn’t'
+            return None, f'{shown} a {"binary" if binary else "hex"} digit. Use {allowed}.'
+        value = parse_input(s, self.mode)
+        if not any_degree and value > field.max_value:
+            return None, (f'Too large for GF(2{sup(field.m)}): {name} must fit in {field.m} bits, at most '
+                          f'{self.fmt(field.max_value)}. To reduce a longer polynomial, choose “mod p”.')
+        return value, None
+
+    def hint_for(self, name, field):
+        if name == 'A' and self.op == 'reduce':
+            return 'any length'
+        if self.mode == 'Binary':
+            return f'binary, up to {field.m} bits'
+        return f'hex, 0 to {field.max_value:X}'
+
+    def compute(self):
+        self._pending = None
+        f = Field(self.m)
+        op, unary = self.op, self.op in UNARY
+        self.op_caption.config(text=CAPTION[op])
+        self.modulus_label.config(text=f'GF(2{sup(f.m)})   ·   p(x) = {pretty(polynomial(f.modulus))}')
+
+        a, err_a = self.read_operand(self.a.get(), 'A', f, any_degree=(op == 'reduce'))
+        b, err_b = (None, None) if unary else self.read_operand(self.b.get(), 'B', f, False)
+        if err_a is None and op == 'inverse' and a == 0:
+            err_a = '0 has no inverse: no value t gives t × 0 = 1. Enter a nonzero A.'
+        if err_b is None and op == 'divide' and b == 0:
+            err_b = 'You can’t divide by 0, because 0 has no inverse. Enter a nonzero B.'
+
+        self._show_operand(self.field_a, self.hint_a, self.note_a, a, err_a, self.hint_for('A', f))
+        if unary:
+            self.field_b.set_state('disabled')
+            self.hint_b.config(text='')
+            self.note_b.config(text=f'B isn’t used by {dict((k, l) for k, l, _ in OPERATIONS)[op]}.', fg=TEXT3)
+            self.b_name.config(fg=TEXT3)
+            self.swap_label.config(fg=TEXT3, cursor='', takefocus=0)
+        else:
+            self.b_name.config(fg=TEXT)
+            self.swap_label.config(fg=ACCENT, cursor='hand2', takefocus=1)
+            self._show_operand(self.field_b, self.hint_b, self.note_b, b, err_b, self.hint_for('B', f))
+
+        if err_a or err_b:
+            self.expr_label.config(text='Result')
+            self.answer_label.config(text='—', fg=TEXT3)
+            self.answer_note.config(text='Fix the highlighted input to see the answer.', fg=TEXT2)
+            self.steps_title.config(text='')
+            self._render_steps(None)
+            return
+
+        result, lines = f.steps(op, a, b)
+        expr = self.describe(op, a, b)
+        self.expr_label.config(text=f'{expr} =')
+        if self.mode == 'Binary':
+            self.answer_label.config(text=format(result, f'0{f.m}b'), fg=ACCENT)
+            other = f'Hex 0x{result:X}'
+        else:
+            self.answer_label.config(text=f'{result:X}', fg=ACCENT)
+            other = f'Binary {format(result, f"0{f.m}b")}'
+        self.answer_note.config(text=f'{other}   ·   {pretty(polynomial(result))}', fg=TEXT2)
+        self.steps_title.config(text=f'{expr} in GF(2{sup(f.m)})')
+        self._render_steps(lines)
+
+    def _show_operand(self, field, hint, note, value, error, hint_text):
+        hint.config(text=hint_text)
+        if error:
+            field.set_state('error')
+            note.config(text=error, fg=ERROR)
+        else:
+            field.set_state('normal')
+            note.config(text=pretty(polynomial(value)), fg=TEXT2)
+
+    def describe(self, op, a, b):
+        if op == 'inverse':
+            return f'{self.fmt(a)}⁻¹'
+        if op == 'reduce':
+            return f'{self.fmt(a)} mod p(x)'
+        return f'{self.fmt(a)} {SYMBOL[op]} {self.fmt(b)}'
+
+    # ---- steps panel -------------------------------------------------------
+    SKIP = ('Field:', 'Modulus:', 'A = ', 'B = ', 'Result:', 'Binary:', 'Hexadecimal:')
+    PROSE = ('Row i', 'r reached', 'B = 0', 'B⁻¹ = 0', 'Degree', 'The value is', '(Degree')
+
+    def _render_steps(self, lines):
+        t = self.work
+        t.config(state='normal')
+        t.delete('1.0', 'end')
+        if lines is None:
+            t.insert('end', 'The steps appear here once the inputs are valid.', 'empty')
+            t.config(state='disabled')
+            return
+        step = 0
+        for entry in lines:
+            if entry.startswith(self.SKIP):
+                continue
+            first, *rows = entry.split('\n')
+            if not rows:                       # a one-line remark: a check, a quotient, a bridge
+                t.insert('end', pretty(first) + '\n', 'note')
+                t.insert('end', '\n', 'gap')
+                continue
+            step += 1
+            title, desc = self._split_title(first)
+            t.insert('end', f'Step {step}   ', 'stepno')
+            t.insert('end', pretty(title) + '\n', 'title')
+            if desc:
+                t.insert('end', pretty(desc) + '\n', 'desc')
+            else:
+                t.insert('end', '\n', 'gap')
+            t.insert('end', '\n', 'pad')
+            for row in rows:
+                if row.startswith(self.PROSE):
+                    t.insert('end', pretty(row) + '\n', 'prose')
+                elif row.startswith('Step '):
+                    t.insert('end', row + '\n', 'th')
+                    t.insert('end', '\n', 'rule')
+                elif not row.strip('- '):
+                    continue
+                elif row.startswith('='):
+                    t.insert('end', row + '\n', 'code_out' if '   = 0x' in row else 'code_b')
+                elif row.startswith('xor'):
+                    t.insert('end', row + '\n', 'code_dim')
+                elif '  1  (0x1)' in row:      # the Euclid row where the remainder reaches 1
+                    t.insert('end', row + '\n', 'code_b')
+                else:
+                    t.insert('end', row + '\n', 'code')
+            t.insert('end', '\n', 'pad')
+            t.insert('end', '\n', 'gap')
+        t.config(state='disabled')
+
+    @staticmethod
+    def _split_title(line):
+        """Split 'Title: detail' or 'Title. Detail' at whichever separator comes first."""
+        cuts = [i for i in (line.find(': '), line.find('. ')) if i >= 0]
+        if not cuts:
+            return line.rstrip('.:'), ''
+        i = min(cuts)
+        return line[:i], line[i + 2:]
+
+
+def main():
+    if sys.platform == 'win32':  # crisp text on high-DPI laptops and projectors
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    App().mainloop()
+
+
+if __name__ == '__main__':
+    main()
