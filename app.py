@@ -7,12 +7,15 @@ pick an operation, type A and B, read the answer; the worked steps sit beside it
 Everything recalculates as you type.
 """
 import math
+import queue
 import re
 import sys
+import threading
 import tkinter as tk
 from tkinter import font as tkfont
 
 from gf2m import Field, polynomial, parse_input
+import tutor
 
 # Palette: warm light greys and charcoal (never pure black or white) to keep glare low.
 WINDOW = '#F2F2F0'     # window background
@@ -48,6 +51,13 @@ EXAMPLES = [  # the live-demo script from the report, all in GF(2^8), hexadecima
     ('1FFFF mod p', 'reduce', '1FFFF', None),
     ('57 ÷ 0', 'divide', '57', '0'),
 ]
+TUTOR_PROMPTS = [  # suggestion buttons in the Tutor tab: label, message sent
+    ('Explain this result', 'Explain how the calculator got the current result.'),
+    ('Teach me step by step', 'Teach me how to do the current operation by hand, one step at a time.'),
+    ('Quiz me', 'Quiz me: give me a practice problem to solve by hand.'),
+]
+LATEX = {r'\cdot': '·', r'\oplus': '⊕', r'\times': '×', r'\equiv': '≡', r'\pmod': ' mod ', r'\bmod': ' mod ', r'\mod': ' mod ',
+         r'\to': '→', r'\rightarrow': '→', r'\neq': '≠', r'\leq': '≤', r'\geq': '≥', '{': '', '}': ''}
 
 _SUP = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
 
@@ -294,7 +304,11 @@ class App(tk.Tk):
         self.a = tk.StringVar(value='57')
         self.b = tk.StringVar(value='83')
         self._pending = None
+        self.tutor = tutor.Tutor()
+        self.tutor_busy = False
+        self.ui_queue = queue.Queue()     # work the tutor thread hands to the Tk thread
         self._build()
+        self._poll_id = self.after(50, self._poll_ui_queue)
         for var in (self.a, self.b):
             var.trace_add('write', lambda *_: self.schedule())
         self.compute()
@@ -342,6 +356,7 @@ class App(tk.Tk):
         self.field_seg.set(self.m)
         self.format_seg.set(self.mode)
         self.op_seg.set(self.op)
+        self.view_seg.set('steps')
 
     def _build_calculation(self, parent):
         card = Card(parent)
@@ -413,11 +428,15 @@ class App(tk.Tk):
         c = card.inner
         head = tk.Frame(c, bg=CARD)
         head.pack(fill='x')
-        self.label(head, 'Steps', 'card_title').pack(side='left')
+        self.view_seg = Segmented(head, [('steps', 'Steps'), ('tutor', 'Tutor')], self.show_view,
+                                  self.f['seg'], height=32, width=170)
+        self.view_seg.pack(side='left')
         self.steps_title = self.label(head, '', 'body', TEXT2)
-        self.steps_title.pack(side='left', padx=(10, 0), pady=(2, 0))
-        frame = tk.Frame(c, bg=CARD)
+        self.steps_title.pack(side='left', padx=(14, 0))
+        frame = self.steps_view = tk.Frame(c, bg=CARD)
         frame.pack(fill='both', expand=True, pady=(12, 0))
+        self.tutor_view = tk.Frame(c, bg=CARD)
+        self._build_tutor(self.tutor_view)
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
         ys = tk.Scrollbar(frame)
@@ -447,6 +466,211 @@ class App(tk.Tk):
         t.tag_config('rule', font=(self.mono, 1), background=CODE_RULE, lmargin1=14, lmargincolor=CODE_BG)
         t.tag_config('gap', font=(self.mono, 9))
         t.tag_config('empty', font=self.f['prose'], foreground=TEXT2, spacing1=4)
+
+    # ---- tutor -------------------------------------------------------------
+    def _build_tutor(self, c):
+        """The Tutor tab: a chat log, one-click prompts and a message field."""
+        log = tk.Frame(c, bg=CARD)
+        log.pack(fill='both', expand=True)
+        log.grid_rowconfigure(0, weight=1)
+        log.grid_columnconfigure(0, weight=1)
+        ys = tk.Scrollbar(log)
+        t = self.chat = tk.Text(log, wrap='word', width=40, height=10, bg=CARD, fg=TEXT, relief='flat', bd=0,
+                                highlightthickness=0, padx=0, pady=0, cursor='arrow', insertwidth=0,
+                                selectbackground=ACCENT_SOFT, selectforeground=TEXT, font=self.f['prose'],
+                                yscrollcommand=autohide(ys, row=0, column=1, sticky='ns'))
+        t.grid(row=0, column=0, sticky='nsew')
+        ys.config(command=t.yview)
+        t.tag_config('who_you', font=self.f['step'], foreground=TEXT2, spacing1=10)
+        t.tag_config('who_tutor', font=self.f['step'], foreground=ACCENT, spacing1=10)
+        t.tag_config('msg', font=self.f['prose'], foreground=TEXT, spacing1=2, spacing3=2)
+        t.tag_config('msg_you', font=self.f['prose'], foreground=TEXT2, spacing1=2, spacing3=2)
+        t.tag_config('bold', font=self.f['step'])
+        t.tag_config('icode', font=self.f['code'], background=CODE_BG)
+        t.tag_config('cblock', font=self.f['code'], foreground=TEXT, background=CODE_BG, lmargin1=14,
+                     lmargincolor=CODE_BG, wrap='none', spacing1=1, spacing3=1)
+        t.tag_config('cpad', font=(self.mono, 4), background=CODE_BG, lmargincolor=CODE_BG)
+        t.tag_config('error', font=self.f['prose'], foreground=ERROR, spacing1=2, spacing3=2)
+        t.tag_config('hint', font=self.f['prose'], foreground=TEXT2, spacing1=2, spacing3=6)
+
+        self.tutor_status = self.label(c, '', 'small', TEXT2, anchor='w')
+        self.tutor_status.pack(fill='x', pady=(6, 0))
+        chips = tk.Frame(c, bg=CARD)
+        chips.pack(fill='x', pady=(6, 8))
+        self.tutor_pills = []
+        for text, message in TUTOR_PROMPTS:
+            pill = Pill(chips, text, lambda m=message: self.tutor_send(m), self.f['small'], bg=CARD)
+            pill.pack(side='left', padx=(0, 8))
+            self.tutor_pills.append(pill)
+        Pill(chips, 'New chat', self.tutor_reset, self.f['small'], bg=CARD).pack(side='right')
+
+        row = tk.Frame(c, bg=CARD)
+        row.pack(fill='x')
+        self.chat_var = tk.StringVar()
+        self.chat_field = InputField(row, self.chat_var, self.f['body'], height=40)
+        self.chat_field.pack(side='left', fill='x', expand=True)
+        Pill(row, 'Send', lambda: self.tutor_send(self.chat_var.get()), self.f['small'], bg=CARD).pack(
+            side='left', padx=(8, 0))
+        self.chat_field.entry.bind('<Return>', lambda e: self.tutor_send(self.chat_var.get()))
+        self._tutor_intro()
+
+    def _tutor_intro(self):
+        if self.tutor.ready:
+            self._chat_add('tutor', 'Hi! I can explain the calculation on the left, teach any operation one '
+                                    'step at a time, or quiz you. Pick a button below or type a question, '
+                                    'for example “how do I find the inverse of 53?”')
+        else:
+            self._chat_add('error', 'The tutor needs a Gemini API key. Get a free one at aistudio.google.com, '
+                                    'then either set the GEMINI_API_KEY environment variable or paste the key '
+                                    'into a file named gemini_key.txt next to app.py, and restart GF2M.')
+            self.chat_field.set_state('disabled')
+
+    def show_view(self, view):
+        if view == 'tutor':
+            self.steps_view.pack_forget()
+            self.steps_title.pack_forget()
+            self.tutor_view.pack(fill='both', expand=True, pady=(12, 0))
+            if self.tutor.ready:
+                self.chat_field.entry.focus_set()
+        else:
+            self.tutor_view.pack_forget()
+            self.steps_title.pack(side='left', padx=(14, 0))
+            self.steps_view.pack(fill='both', expand=True, pady=(12, 0))
+
+    def calculator_state(self):
+        """One line describing what the calculator shows, sent with each message to the tutor."""
+        op = dict((k, c) for k, _, c in OPERATIONS)[self.op].split(':')[0]
+        parts = [f'GF(2^{self.m}), {self.mode.lower()}, {op}', f'A = {self.a.get().strip() or "(empty)"}']
+        if self.op not in UNARY:
+            parts.append(f'B = {self.b.get().strip() or "(empty)"}')
+        answer = self.answer_label.cget('text')
+        if answer in ('', '—'):
+            errors = [n.cget('text') for n in (self.note_a, self.note_b) if n.cget('fg') == ERROR]
+            parts.append('no result; error: ' + ' '.join(errors) if errors else 'no result')
+        else:
+            parts.append(f'result = {answer}')
+        return ', '.join(parts)
+
+    def tutor_send(self, text):
+        text = text.strip()
+        if not text or self.tutor_busy or not self.tutor.ready:
+            return 'break'
+        self.view_seg.set('tutor')
+        self.show_view('tutor')
+        self.chat_var.set('')
+        self._chat_add('you', text)
+        self._set_busy(True)
+        state = self.calculator_state()
+        threading.Thread(target=self._tutor_worker, args=(text, state), daemon=True).start()
+        return 'break'
+
+    def _tutor_worker(self, text, state):
+        """Runs off the Tk thread: network calls must not freeze the window."""
+        try:
+            reply, kind = self.tutor.ask(text, state, show=self._show_from_thread), 'tutor'
+        except tutor.TutorError as e:
+            reply, kind = str(e), 'error'
+        except Exception as e:   # never leave the panel stuck on "thinking"
+            reply, kind = f'Something went wrong: {e}', 'error'
+        self.ui_queue.put(lambda: (self._chat_add(kind, reply), self._set_busy(False)))
+
+    def _show_from_thread(self, op, m, a, b, fmt):
+        done = threading.Event()
+        self.ui_queue.put(lambda: (self.show_calculation(op, m, a, b, fmt), done.set()))
+        done.wait(5)
+
+    def _poll_ui_queue(self):
+        try:
+            while True:
+                self.ui_queue.get_nowait()()
+        except queue.Empty:
+            pass
+        self._poll_id = self.after(50, self._poll_ui_queue)
+
+    def destroy(self):
+        self.after_cancel(self._poll_id)
+        super().destroy()
+
+    def show_calculation(self, op, m, a, b, fmt):
+        """Load a calculation the tutor asked for into the calculator."""
+        mode = 'Binary' if fmt == 'binary' else 'Hexadecimal'
+        if mode != self.mode:
+            self.set_mode(mode)
+        self.m, self.op = m, op
+        self.field_seg.set(m)
+        self.op_seg.set(op)
+        self.a.set(self.fmt(a))
+        if b is not None:
+            self.b.set(self.fmt(b))
+        self.compute()
+
+    def tutor_reset(self):
+        if self.tutor_busy:
+            return
+        self.tutor.reset()
+        self.chat.config(state='normal')
+        self.chat.delete('1.0', 'end')
+        self.chat.config(state='disabled')
+        self._tutor_intro()
+
+    def _set_busy(self, busy):
+        self.tutor_busy = busy
+        self.tutor_status.config(text='Tutor is thinking…' if busy else '')
+
+    def _chat_add(self, kind, text):
+        t = self.chat
+        t.config(state='normal')
+        if kind == 'you':
+            t.insert('end', 'You\n', 'who_you')
+            t.insert('end', text + '\n', 'msg_you')
+        elif kind == 'error':
+            t.insert('end', 'Tutor\n', 'who_tutor')
+            t.insert('end', text + '\n', 'error')
+        else:
+            t.insert('end', 'Tutor\n', 'who_tutor')
+            self._insert_markdown(text)
+        t.config(state='disabled')
+        t.see('end')
+
+    def _insert_markdown(self, text):
+        """The small subset of Markdown the tutor uses: ``` blocks, **bold**, `code`, - bullets."""
+        t = self.chat
+        for i, chunk in enumerate(re.split(r'```[a-zA-Z]*\n?', text)):
+            if i % 2:                                     # inside a fenced block: keep columns exact
+                t.insert('end', '\n', 'cpad')
+                for line in chunk.rstrip('\n').split('\n'):
+                    t.insert('end', line + '\n', 'cblock')
+                t.insert('end', '\n', 'cpad')
+                continue
+            chunk = re.sub(r'\$+([^$]*)\$+', lambda g: self._unlatex(g.group(1)), chunk)
+            in_code = False
+            for line in chunk.strip('\n').split('\n'):
+                # unfenced bit columns: an indented line, or an "xor ..."/"= ..." row of bits
+                code = bool(re.match(r'( {4}|\t)\S', line) or
+                            (re.match(r'(xor|=|⊕|\+)\s', line) and re.search(r'[01]{3,}', line)))
+                if code != in_code:
+                    t.insert('end', '\n', 'cpad')
+                    in_code = code
+                if code:
+                    t.insert('end', line + '\n', 'cblock')
+                    continue
+                line = re.sub(r'^(\s*)[-*] ', r'\1• ', line)
+                for j, piece in enumerate(re.split(r'(\*\*[^*]+\*\*|`[^`]+`)', line)):
+                    if j % 2 == 0:
+                        t.insert('end', pretty(piece), 'msg')
+                    elif piece.startswith('**'):
+                        t.insert('end', pretty(piece[2:-2]), ('msg', 'bold'))
+                    else:
+                        t.insert('end', piece[1:-1], ('msg', 'icode'))
+                t.insert('end', '\n', 'msg')
+            if in_code:
+                t.insert('end', '\n', 'cpad')
+
+    @staticmethod
+    def _unlatex(s):
+        for k in sorted(LATEX, key=len, reverse=True):
+            s = s.replace(k, LATEX[k])
+        return re.sub(r'  +', ' ', s.replace('\\', ''))
 
     # ---- actions -----------------------------------------------------------
     def schedule(self):

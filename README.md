@@ -21,11 +21,23 @@ The window is a calm, light utility in the style of the macOS Calculator: the ca
 4. **Result**: the expression, the answer in large type, and the other format and polynomial under it.
 5. **Steps**: the working as done by hand: the XOR column for addition and subtraction, the shifted partial products of the carry-less multiplication, each `p(x)·xᵏ` cancellation of the reduction, and the extended-Euclidean table (q, r, t per row) for inverses and division.
 
+6. **Tutor** (the Steps | Tutor switch above the steps): an AI tutor that explains the current result, teaches any operation one step at a time, quizzes you and checks your answers. See *AI tutor* below.
+
 The **Try an example** buttons load the presentation script in one click: 57 × 83, 53⁻¹, 57 ÷ 83, 1FFFF mod p and 57 ÷ 0.
 
 Mistakes are explained under the input that caused them (a non-hex digit, a value too large for the field, inverse of 0, division by 0), with the field outlined in red; the answer and steps stay blank until it is fixed. Keyboard: Tab moves between controls, the arrow keys move within a segmented control.
 
 **Examples:** In GF(2^8), `57 × 83 = C1`; the inverse of `53` is `CA`. In this field the modulus is `x^8 + x^4 + x^3 + x + 1`.
+
+## AI tutor (optional)
+
+The Tutor tab is a chat powered by Google Gemini. The calculator works fully without it.
+
+- **Setup:** get a free API key at [aistudio.google.com](https://aistudio.google.com), then either set the `GEMINI_API_KEY` environment variable or paste the key into a file named `gemini_key.txt` next to `app.py`. That file is git-ignored; never commit a key.
+- **Requirements:** an internet connection. Still no `pip install`: the Gemini API is called with Python's built-in `urllib`.
+- **Correctness:** the model never does the arithmetic. Through function calling it asks `gf2m.py` for every result, partial product, reduction row and Euclid table it quotes, so the numbers come from the verified code. The tutor can also load a calculation into the calculator.
+- **Use:** *Explain this result*, *Teach me step by step* (one step per message; reply with your attempt or "next"), *Quiz me* (a practice problem it checks), or any question in your own words.
+- Set `GEMINI_MODEL` to use a specific model; by default it uses Gemini Flash-Lite and falls back to other Flash models when one is busy.
 
 ## Algorithms
 
@@ -39,15 +51,17 @@ Mistakes are explained under the input that caused them (a non-hex digit, a valu
 ## Project structure
 
 - `app.py` — Tkinter GUI (pure Python standard library)
+- `tutor.py` — the AI tutor: Gemini REST client and the tools it calls in `gf2m.py`
 - `PRODUCT.md`, `DESIGN.md` — who the interface is for and the design system it follows
 - `gf2m.py` — mathematical implementation (separate from GUI)
 - `test_gf2m.py` — unit and randomized property tests
+- `test_tutor.py` — offline tests of the tutor's tools and conversation loop (no network)
 - `REPORT_v2.pdf` — written technical report
 - `PRESENTATION_v2.pptx` — slide deck for the live presentation
 
 ## Testing
 
-Run `python3 -m unittest -v test_gf2m` (14 tests, about 1 second). The suite includes:
+Run `python3 -m unittest -v test_gf2m` (14 tests, about 1 second). The tutor has its own offline suite: `python3 -m unittest -v test_tutor` (8 tests). The suite includes:
 
 - **Exhaustive comparison with an independent reference implementation**, written from the assignment's polynomial list and sharing no code with `gf2m.py` (shift-and-reduce multiplication, bit-by-bit reduction, brute-force search for inverses and quotients). Every operand pair of all seven fields (87,376 pairs) is checked for +, −, ×, ÷, plus every inverse, uniqueness of inverses and quotients, and reduction of all inputs below 2^12 and 500 random 200-bit polynomials per field.
 - Checks that the step-by-step explanations give the same answers as the direct operations and reproduce the AES worked examples.
