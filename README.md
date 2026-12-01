@@ -21,7 +21,7 @@ The window is a calm, light utility in the style of the macOS Calculator: the ca
 4. **Result**: the expression, the answer in large type, and the other format and polynomial under it.
 5. **Steps**: the working as done by hand: the XOR column for addition and subtraction, the shifted partial products of the carry-less multiplication, each `p(x)·xᵏ` cancellation of the reduction, and the extended-Euclidean table (q, r, t per row) for inverses and division. Each new result plays out row by row: in a reduction, the leading 1 about to be cancelled lights up in the operation's colour and then stays struck through. **Skip »** shows everything at once; **▶ Replay** plays it again.
 
-6. **Tutor** (the Steps | Tutor switch above the steps): an AI tutor that explains the current result, teaches any operation one step at a time, quizzes you and checks your answers. See *AI tutor* below.
+6. **Ask Galois** (the Steps | Ask Galois switch above the steps): Galois, an AI tutor named after Évariste Galois (GF = Galois Field), that explains the current result, teaches any operation one step at a time, quizzes you and checks your answers. See *Galois, the AI tutor* below.
 
 The **Try an example** buttons load the presentation script in one click: 57 × 83, 53⁻¹, 57 ÷ 83, 1FFFF mod p and 57 ÷ 0.
 
@@ -29,9 +29,9 @@ Mistakes are explained under the input that caused them (a non-hex digit, a valu
 
 **Examples:** In GF(2^8), `57 × 83 = C1`; the inverse of `53` is `CA`. In this field the modulus is `x^8 + x^4 + x^3 + x + 1`.
 
-## AI tutor (optional)
+## Galois, the AI tutor (optional)
 
-The Tutor tab is a chat powered by Google Gemini. The calculator works fully without it.
+The Ask Galois tab is a chat with Galois, a tutor powered by Google Gemini. The calculator works fully without it.
 
 - **Setup:** get a free API key at [aistudio.google.com](https://aistudio.google.com), then either set the `GEMINI_API_KEY` environment variable or paste the key into a file named `gemini_key.txt` next to `app.py`. That file is git-ignored; never commit a key.
 - **Requirements:** an internet connection. Still no `pip install`: the Gemini API is called with Python's built-in `urllib`.
@@ -61,7 +61,7 @@ The Tutor tab is a chat powered by Google Gemini. The calculator works fully wit
 
 ## Testing
 
-Run `python3 -m unittest -v test_gf2m` (14 tests, about 1 second). The tutor has its own offline suite: `python3 -m unittest -v test_tutor` (8 tests). The suite includes:
+Run `python3 -m unittest -v test_gf2m` (14 tests, about 1 second). The tutor has its own offline suite: `python3 -m unittest -v test_tutor` (9 tests). The suite includes:
 
 - **Exhaustive comparison with an independent reference implementation**, written from the assignment's polynomial list and sharing no code with `gf2m.py` (shift-and-reduce multiplication, bit-by-bit reduction, brute-force search for inverses and quotients). Every operand pair of all seven fields (87,376 pairs) is checked for +, −, ×, ÷, plus every inverse, uniqueness of inverses and quotients, and reduction of all inputs below 2^12 and 500 random 200-bit polynomials per field.
 - Checks that the step-by-step explanations give the same answers as the direct operations and reproduce the AES worked examples.

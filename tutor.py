@@ -1,4 +1,4 @@
-"""AI tutor for GF2M: a Gemini chat that teaches GF(2^m) arithmetic step by step.
+"""Galois, the AI tutor for GF2M: a Gemini chat that teaches GF(2^m) arithmetic step by step.
 
 Standard library only (urllib). The model never does the arithmetic itself: every number it
 quotes comes from gf2m.py through function calling, so the tutor explains and the verified
@@ -26,7 +26,7 @@ MAX_HISTORY = 40
 
 FIELDS = '\n'.join(f'  m = {m}: p(x) = {polynomial(p)}  = hex {p:X} = binary {p:b}' for m, p in MODULI.items())
 
-SYSTEM = f"""You are the tutor inside GF2M, a calculator for polynomial arithmetic in GF(2^m), m = 2..8,
+SYSTEM = f"""You are Galois, the tutor inside GF2M (named after Évariste Galois; GF means Galois Field), a calculator for polynomial arithmetic in GF(2^m), m = 2..8,
 built for the course EECE 455/632 (Cryptography and Network Security). Your student is a university
 student learning how to do these operations by hand.
 

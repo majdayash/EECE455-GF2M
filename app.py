@@ -65,7 +65,7 @@ EXAMPLES = [  # the live-demo script from the report, all in GF(2^8), hexadecima
     ('1FFFF mod p', 'reduce', '1FFFF', None),
     ('57 ÷ 0', 'divide', '57', '0'),
 ]
-TUTOR_PROMPTS = [  # suggestion buttons in the Tutor tab: label, message sent
+TUTOR_PROMPTS = [  # suggestion buttons in the Ask Galois tab: label, message sent
     ('Explain this result', 'Explain how the calculator got the current result.'),
     ('Teach me step by step', 'Teach me how to do the current operation by hand, one step at a time.'),
     ('Quiz me', 'Quiz me: give me a practice problem to solve by hand.'),
@@ -569,8 +569,8 @@ class App(tk.Tk):
         c = card.inner
         head = tk.Frame(c, bg=CARD)
         head.pack(fill='x')
-        self.view_seg = Segmented(head, [('steps', 'Steps'), ('tutor', 'Tutor')], self.show_view,
-                                  self.f['seg'], height=32, width=170)
+        self.view_seg = Segmented(head, [('steps', 'Steps'), ('tutor', 'Ask Galois')], self.show_view,
+                                  self.f['seg'], height=32, width=230)
         self.view_seg.pack(side='left')
         self.steps_title = self.label(head, '', 'body', TEXT2)
         self.steps_title.pack(side='left', padx=(14, 0))
@@ -621,7 +621,7 @@ class App(tk.Tk):
 
     # ---- tutor -------------------------------------------------------------
     def _build_tutor(self, c):
-        """The Tutor tab: a chat log, one-click prompts and a message field."""
+        """The Ask Galois tab: a chat log, one-click prompts and a message field."""
         log = tk.Frame(c, bg=CARD)
         log.pack(fill='both', expand=True)
         log.grid_rowconfigure(0, weight=1)
@@ -668,11 +668,12 @@ class App(tk.Tk):
 
     def _tutor_intro(self):
         if self.tutor.ready:
-            self._chat_add('tutor', 'Hi! I can explain the calculation on the left, teach any operation one '
-                                    'step at a time, or quiz you. Pick a button below or type a question, '
-                                    'for example “how do I find the inverse of 53?”')
+            self._chat_add('tutor', 'Hi, I’m Galois, named after Évariste Galois: the GF in GF(2ᵐ) stands for '
+                                    '**Galois Field**. I can explain the calculation on the left, teach any '
+                                    'operation one step at a time, or quiz you. Pick a button below or type a '
+                                    'question, for example “how do I find the inverse of 53?”')
         else:
-            self._chat_add('error', 'The tutor needs a Gemini API key. Get a free one at aistudio.google.com, '
+            self._chat_add('error', 'Galois needs a Gemini API key. Get a free one at aistudio.google.com, '
                                     'then either set the GEMINI_API_KEY environment variable or paste the key '
                                     'into a file named gemini_key.txt next to app.py, and restart GF2M.')
             self.chat_field.set_state('disabled')
@@ -773,7 +774,7 @@ class App(tk.Tk):
 
     def _set_busy(self, busy):
         self.tutor_busy = busy
-        self.tutor_status.config(text='Tutor is thinking…' if busy else '')
+        self.tutor_status.config(text='Galois is thinking…' if busy else '')
 
     def _chat_add(self, kind, text):
         t = self.chat
@@ -782,10 +783,10 @@ class App(tk.Tk):
             t.insert('end', 'You\n', 'who_you')
             t.insert('end', text + '\n', 'msg_you')
         elif kind == 'error':
-            t.insert('end', 'Tutor\n', 'who_tutor')
+            t.insert('end', 'Galois\n', 'who_tutor')
             t.insert('end', text + '\n', 'error')
         else:
-            t.insert('end', 'Tutor\n', 'who_tutor')
+            t.insert('end', 'Galois\n', 'who_tutor')
             self._insert_markdown(text)
         t.config(state='disabled')
         t.see('end')
