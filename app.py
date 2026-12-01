@@ -6,7 +6,9 @@ A calm, light utility in the spirit of the macOS Calculator and System Settings:
 pick an operation, type A and B, read the answer; the worked steps sit beside it.
 Everything recalculates as you type.
 """
+import json
 import math
+import os
 import queue
 import re
 import sys
@@ -281,13 +283,13 @@ class Segmented(tk.Canvas):
 class Pill(tk.Canvas):
     """A small rounded button (used for the demo examples)."""
 
-    def __init__(self, parent, text, command, font, bg=WINDOW, dot=None, widest=None):
+    def __init__(self, parent, text, command, font, bg=WINDOW, dot=None, widest=None, filled=None, pad=28):
         f = tkfont.Font(parent, font=font)
-        w, h = f.measure(widest or text) + 28 + (14 if dot else 0), f.metrics('linespace') + 14
+        w, h = f.measure(widest or text) + pad + (14 if dot else 0), f.metrics('linespace') + 14
         super().__init__(parent, bg=bg, width=w, height=h, highlightthickness=0, bd=0,
                          takefocus=1, cursor='hand2')
         self.text, self.font, self.command, self.w, self.h, self.hover = text, font, command, w, h, False
-        self.dot = dot
+        self.dot, self.filled = dot, filled      # filled: a solid primary button in that colour
         self.bind('<Button-1>', lambda e: command())
         for key in ('<space>', '<Return>'):
             self.bind(key, lambda e: command())
@@ -308,6 +310,12 @@ class Pill(tk.Canvas):
     def redraw(self):
         self.delete('all')
         focused = self.focus_get() is self
+        if self.filled:
+            fill = mix(self.filled, '#FFFFFF', 0.18) if self.hover else self.filled
+            round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=fill,
+                       outline=TEXT if focused else fill, width=2 if focused else 1)
+            self.create_text(self.w / 2, self.h / 2, text=self.text, font=self.font, fill=INK)
+            return
         edge = ACCENT if focused else (self.dot if self.hover and self.dot else THUMB_EDGE)
         round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=THUMB if self.hover else CARD,
                    outline=edge, width=2 if focused else 1)
@@ -358,6 +366,30 @@ class InputField(tk.Canvas):
             round_rect(self, 0, 0, w - 1, h - 1, 9, fill=FIELD, outline=HAIR, tags='ring')
         self.tag_lower('ring')
         self.itemconfig(self.win, width=w - 28)
+
+
+class Check(tk.Frame):
+    """A small rounded checkbox with a clickable label, drawn to match the navy theme."""
+
+    def __init__(self, parent, text, var, font):
+        super().__init__(parent, bg=parent.cget('bg'), cursor='hand2')
+        self.var = var
+        self.box = tk.Canvas(self, width=18, height=18, bg=parent.cget('bg'), highlightthickness=0, bd=0)
+        self.box.pack(side='left')
+        lab = tk.Label(self, text=text, font=font, fg=TEXT2, bg=parent.cget('bg'), padx=8, bd=0)
+        lab.pack(side='left')
+        for w in (self, self.box, lab):
+            w.bind('<Button-1>', lambda e: self.var.set(not self.var.get()))
+        var.trace_add('write', lambda *_: self.redraw())
+        self.redraw()
+
+    def redraw(self):
+        c = self.box
+        c.delete('all')
+        on = self.var.get()
+        round_rect(c, 1, 1, 17, 17, 5, fill=ACCENT if on else FIELD, outline=ACCENT if on else THUMB_EDGE)
+        if on:
+            c.create_line(5, 9.5, 8, 12.5, 13.5, 6, fill=INK, width=2.2, capstyle='round', joinstyle='round')
 
 
 def wrap_to_width(label):
@@ -414,6 +446,9 @@ class App(tk.Tk):
         self.ui_queue = queue.Queue()     # work the tutor thread hands to the Tk thread
         self._build()
         self._poll_id = self.after(50, self._poll_ui_queue)
+        self.welcome = None
+        if self._welcome_at_startup():
+            self.after(120, self.show_welcome)
         for var in (self.a, self.b):
             var.trace_add('write', lambda *_: self.schedule())
         self.compute()
@@ -430,23 +465,24 @@ class App(tk.Tk):
                             darkcolor=THUMB, arrowcolor=TEXT2, gripcount=0, arrowsize=10)
             style.map(name, background=[('active', THUMB_EDGE)])
 
-    def _wordmark(self, parent):
+    def _wordmark(self, parent, size=None):
         """The name as it reads aloud, "GF 2 to the m": GF2 with a raised italic m."""
         box = tk.Frame(parent, bg=parent.cget('bg'))
-        self.label(box, 'GF2', 'app').pack(side='left', anchor='s')
-        family, size = self.f['app'][0], self.f['app'][1]
+        family, size = self.f['app'][0], size or self.f['app'][1]
+        tk.Label(box, text='GF2', font=(family, size, 'bold'), fg=TEXT, bg=parent.cget('bg'), padx=0, bd=0,
+                 highlightthickness=0).pack(side='left', anchor='s')
         tk.Label(box, text='m', font=(family, round(size * 0.62), 'bold', 'italic'), fg=TEXT,
                  bg=parent.cget('bg'), padx=0, bd=0, highlightthickness=0).pack(side='left', anchor='n', padx=(1, 0))
         return box
 
-    def _logo(self, parent):
+    def _logo(self, parent, size=13):
         """The GF2M mark: four rounded tiles, one per operation colour, like the bits of a field element."""
-        size, gap = 13, 4
+        gap = round(size * 0.3)
         c = tk.Canvas(parent, width=2 * size + gap, height=2 * size + gap, bg=parent.cget('bg'),
                       highlightthickness=0, bd=0)
         for i, color in enumerate(LOGO):
             x, y = (i % 2) * (size + gap), (i // 2) * (size + gap)
-            round_rect(c, x, y, x + size, y + size, 4, fill=color)
+            round_rect(c, x, y, x + size, y + size, max(3, size * 0.3), fill=color)
         return c
 
     def label(self, parent, text='', font='body', fg=TEXT, **kw):
@@ -465,6 +501,8 @@ class App(tk.Tk):
         self._wordmark(bar).pack(side='left')
         self.modulus_label = self.label(bar, '', 'subtitle', TEXT2)
         self.modulus_label.pack(side='left', padx=(14, 0), pady=(4, 0))
+        self.about_pill = Pill(bar, 'About', self.show_welcome, self.f['small'], bg=WINDOW)
+        self.about_pill.pack(side='right', padx=(22, 0))
         self.format_seg = Segmented(bar, [('Hexadecimal', 'Hex'), ('Binary', 'Binary')], self.set_mode,
                                     self.f['seg'], bg=WINDOW, width=170)
         self.format_seg.pack(side='right')
@@ -619,6 +657,133 @@ class App(tk.Tk):
         t.tag_config('cancelled', overstrike=True, foreground=TEXT3)
         self._shown_lines = None
 
+    # ---- welcome -----------------------------------------------------------
+    SETTINGS = os.path.join(os.path.expanduser('~'), '.gf2m.json')
+    AUDIENCE = [  # who it is for: colour, title, one line
+        (OP_COLORS['add'], 'Students', 'Check homework and see every step worked out: the XOR columns, '
+                                       'the reduction and the Euclidean table.'),
+        (OP_COLORS['multiply'], 'Instructors', 'Demo on a projector: one colour per operation, and the '
+                                               'working plays out step by step as you explain it.'),
+        (OP_COLORS['divide'], 'Anyone curious about AES', '57 × 83 = C1 and 53⁻¹ = CA are the exact byte '
+                                                          'arithmetic inside the AES cipher, in GF(2⁸).'),
+    ]
+    HOW = [
+        (OP_COLORS['subtract'], 'Pick a field and a format', 'm = 2 … 8 at the top, then Hex or Binary.'),
+        (OP_COLORS['inverse'], 'Pick an operation', '+  −  ×  ÷  A⁻¹  or  mod p.'),
+        (OP_COLORS['reduce'], 'Type A and B', 'Or click an example. The answer and the steps update as you type.'),
+    ]
+
+    def _settings(self):
+        try:
+            with open(self.SETTINGS, encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_settings(self, **changes):
+        data = self._settings()
+        data.update(changes)
+        try:
+            with open(self.SETTINGS, 'w', encoding='utf-8') as f:
+                json.dump(data, f)
+        except OSError:
+            pass                              # a read-only home folder only costs the remembered choice
+
+    def _welcome_at_startup(self):
+        if os.environ.get('GF2M_WELCOME') == '0':   # scripted screenshots and recordings
+            return False
+        data = self._settings()
+        return not data.get('welcome_seen') or data.get('welcome_always', False)
+
+    def show_welcome(self):
+        """A full-window introduction: what GF2ᵐ does, who it is for and how to start."""
+        if self.welcome is not None:
+            return
+        ov = self.welcome = tk.Frame(self, bg=WINDOW)
+        ov.place(x=0, y=0, relwidth=1, relheight=1)
+        ov.bind('<Button-1>', lambda e: self.close_welcome())
+        card = Card(ov, pad=34)
+        card.set_accent(ACCENT)
+        card.place(relx=0.5, rely=0.5, anchor='center', width=900)
+        c = card.inner
+        sans = self.f['body'][0]
+
+        head = tk.Frame(c, bg=CARD)
+        head.pack(fill='x')
+        self._logo(head, size=22).pack(side='left', padx=(0, 16))
+        self._wordmark(head, size=30).pack(side='left')
+        self.label(c, 'Polynomial arithmetic in GF(2ᵐ), for m = 2 … 8, with every step shown.', 'expr', TEXT2,
+                   anchor='w').pack(fill='x', pady=(12, 0))
+        intro = self.label(c, 'GF2ᵐ adds, subtracts, multiplies, divides, inverts and reduces polynomials over '
+                              'GF(2), the arithmetic behind AES. Every answer comes with its full working: the '
+                              'XOR columns, the long-division reduction and the extended Euclidean table.',
+                           'body', TEXT, anchor='w', justify='left')
+        intro.pack(fill='x', pady=(14, 0))
+        wrap_to_width(intro)
+
+        self.label(c, 'WHO IT’S FOR', 'label', ACCENT, anchor='w').pack(fill='x', pady=(24, 10))
+        row = tk.Frame(c, bg=CARD)
+        row.pack(fill='x')
+        for i, (color, title, text) in enumerate(self.AUDIENCE):
+            row.grid_columnconfigure(i, weight=1, uniform='aud')
+            tile = tk.Frame(row, bg=FIELD, padx=16, pady=14)
+            tile.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 12, 0))
+            tk.Frame(tile, bg=color, height=4).pack(fill='x', pady=(0, 10))
+            tk.Label(tile, text=title, font=(sans, 14, 'bold'), fg=color, bg=FIELD, anchor='w').pack(fill='x')
+            desc = tk.Label(tile, text=text, font=self.f['small'], fg=TEXT2, bg=FIELD, anchor='nw',
+                            justify='left', height=3)
+            desc.pack(fill='x', pady=(6, 0))
+            wrap_to_width(desc)
+
+        self.label(c, 'HOW IT WORKS', 'label', ACCENT, anchor='w').pack(fill='x', pady=(24, 10))
+        row = tk.Frame(c, bg=CARD)
+        row.pack(fill='x')
+        for i, (color, title, text) in enumerate(self.HOW):
+            row.grid_columnconfigure(i, weight=1, uniform='how')
+            step = tk.Frame(row, bg=CARD)
+            step.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 12, 0))
+            badge = tk.Canvas(step, width=30, height=30, bg=CARD, highlightthickness=0, bd=0)
+            badge.create_oval(1, 1, 29, 29, fill=color, outline='')
+            badge.create_text(15, 15, text=str(i + 1), font=(sans, 13, 'bold'), fill=INK)
+            badge.pack(side='left', anchor='n', padx=(0, 10))
+            words = tk.Frame(step, bg=CARD)
+            words.pack(side='left', fill='x', expand=True, anchor='n', pady=(4, 0))
+            tk.Label(words, text=title, font=self.f['step'], fg=TEXT, bg=CARD, anchor='w').pack(fill='x')
+            d = tk.Label(words, text=text, font=self.f['small'], fg=TEXT2, bg=CARD, anchor='w', justify='left')
+            d.pack(fill='x')
+            wrap_to_width(d)
+
+        galois = tk.Frame(c, bg=FIELD, padx=16, pady=12)
+        galois.pack(fill='x', pady=(24, 0))
+        tk.Label(galois, text='Stuck?', font=self.f['step'], fg=ACCENT, bg=FIELD).pack(side='left')
+        tk.Label(galois, text='  Open Ask Galois, the built-in tutor: it explains the result, teaches each '
+                              'operation step by step and quizzes you.', font=self.f['small'], fg=TEXT2,
+                 bg=FIELD, anchor='w').pack(side='left', fill='x')
+
+        foot = tk.Frame(c, bg=CARD)
+        foot.pack(fill='x', pady=(24, 0))
+        self._welcome_always = tk.BooleanVar(value=bool(self._settings().get('welcome_always', False)))
+        Check(foot, 'Show this every time GF2ᵐ starts', self._welcome_always, self.f['small']).pack(side='left')
+        start = Pill(foot, 'Get started  →', self.close_welcome, (sans, 14, 'bold'), bg=CARD, filled=ACCENT, pad=48)
+        start.pack(side='right')
+        self.bind('<Escape>', lambda e: self.close_welcome(), add='+')
+        self.bind('<Return>', self._welcome_return, add='+')
+        ov.lift()
+        start.focus_set()
+
+    def _welcome_return(self, e):
+        if self.welcome is not None and e.widget is not self.chat_field.entry:
+            self.close_welcome()
+
+    def close_welcome(self):
+        if self.welcome is None:
+            return
+        self._save_settings(welcome_seen=True, welcome_always=bool(self._welcome_always.get()))
+        self.welcome.destroy()
+        self.welcome = None
+        self.field_a.entry.focus_set()
+
     # ---- tutor -------------------------------------------------------------
     def _build_tutor(self, c):
         """The Ask Galois tab: a chat log, one-click prompts and a message field."""
@@ -747,7 +912,8 @@ class App(tk.Tk):
         self._poll_id = self.after(50, self._poll_ui_queue)
 
     def destroy(self):
-        self.after_cancel(self._poll_id)
+        for job in self.tk.call('after', 'info'):   # animations and fades still scheduled
+            self.tk.call('after', 'cancel', job)     # Tk itself removes their commands below
         super().destroy()
 
     def show_calculation(self, op, m, a, b, fmt):

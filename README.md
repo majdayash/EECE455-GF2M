@@ -13,6 +13,8 @@ No `pip install` or external Python packages are needed to run the program.
 
 ## How to use
 
+On first launch a welcome card explains what the app does, who it is for and how to start; the **About** button at the top right opens it again. Tick *Show this every time GF2ᵐ starts* to keep it (the choice is saved in `~/.gf2m.json`; set `GF2M_WELCOME=0` to skip it, e.g. for scripted recordings).
+
 The window is a calm, light utility in the style of the macOS Calculator: the calculation on the left, the worked steps on the right. Everything recalculates as you type; there is no Calculate button.
 
 1. **Field and format** (top right): pick the degree m from 2 to 8, and Hex or Binary. The field's irreducible polynomial p(x) is shown next to the app name. Switching format converts what you have already typed.
