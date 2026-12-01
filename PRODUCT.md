@@ -25,6 +25,7 @@ Live demo following the script in REPORT_v2.pdf section 7 (57 × 83 = C1, 53⁻�
 - Name is free to change (user confirmed); report/slide screenshots will need retaking.
 
 ## Brand Commitments
+- 2026-12-01: the user asked for a more creative, colourful interface, superseding the calm light look below. The app now uses the presentation deck's deep navy with one vivid colour per operation (teal +, sky −, violet ×, amber ÷, pink A⁻¹, lime mod p); that colour marks the chosen operation, the answer card, the step numbers and the example buttons.
 - 2026-11-26: the user rejected the dense black-and-white "IC datasheet" look as crammed, hard on the eyes and hard to understand, and chose the category standard: a clean, light, platform-native utility. Reference bar: macOS Calculator / System Settings, and Notion / Craft. Calm low-glare neutrals, one accent, lots of air, little on screen at once, no bit-box diagrams.
 
 ## Evidence on Hand

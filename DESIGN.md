@@ -151,6 +151,8 @@ components:
 
 # Design System: GF2M
 
+> **Update 2026-12-01: "Navy and Six Colours".** At the user's request the light, single-accent look described below was replaced. The window now uses the presentation deck's deep navy (window #0D1422, cards #172238, inset fields #0F1828, hairlines #2B4260, text #F0F5FF / #ADC0D6) with teal #62E0C8 for focus and links. Each operation owns a vivid colour (add #62E0C8, subtract #6CC4FF, multiply #A78BFA, divide #FFB547, inverse #FF7AB6, reduce #B5E36B) that fills its segment, borders the answer card, colours the answer, the step numbers and the final row of the working, and dots its example button. Errors use #FF7A70. The GF2M mark is four rounded colour tiles. Layout, type and spacing below are unchanged; read the colour sections below as history. The source of truth for colours is the palette at the top of app.py.
+
 ## Overview
 
 **Creative North Star: "The Quiet Desk Utility"**

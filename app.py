@@ -12,26 +12,40 @@ import re
 import sys
 import threading
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
 
 from gf2m import Field, polynomial, parse_input
 import tutor
 
-# Palette: warm light greys and charcoal (never pure black or white) to keep glare low.
-WINDOW = '#F2F2F0'     # window background
-CARD = '#FCFCFB'       # card surface
-TEXT = '#2E3033'       # primary text, 12.9:1 on CARD
-TEXT2 = '#6B6E73'      # secondary text, 5.0:1 on CARD
-TEXT3 = '#9A9DA1'      # placeholders and disabled
-HAIR = '#E2E2DF'       # hairlines and card borders
-TRACK = '#E9E9E6'      # segmented-control track
-THUMB_EDGE = '#D3D3CF'
-CODE_BG = '#F3F3F0'    # step blocks
-CODE_RULE = '#D8D8D4'
-ACCENT = '#2F6BD8'     # focus and the answer, 5.0:1 on CARD
-ACCENT_SOFT = '#BCD0F5'
-ERROR = '#C2453B'
-ERROR_SOFT = '#F6D9D6'
+# Palette: the presentation deck's deep navy, with one vivid colour per operation.
+WINDOW = '#0D1422'     # window background (the deck's slide background)
+CARD = '#172238'       # card surface
+FIELD = '#0F1828'      # inset surfaces: input interiors, segmented tracks
+TEXT = '#F0F5FF'       # primary text, 13.9:1 on CARD
+TEXT2 = '#ADC0D6'      # secondary text, 8.2:1 on CARD
+TEXT3 = '#6B7F99'      # placeholders and disabled
+HAIR = '#2B4260'       # hairlines and card borders
+TRACK = FIELD          # segmented-control track
+THUMB = '#2E4568'      # neutral segmented thumb
+THUMB_EDGE = '#3A5579'
+CODE_BG = '#111B2E'    # step blocks
+CODE_RULE = '#2B4260'
+ACCENT = '#62E0C8'     # focus rings and links (the deck's teal)
+ACCENT_SOFT = '#24515A'
+ERROR = '#FF7A70'
+ERROR_SOFT = '#4A2430'
+INK = '#0D1422'        # text on a vivid fill
+
+# Each operation has its own colour; it marks the chosen operation, the answer and the steps.
+OP_COLORS = {
+    'add': '#62E0C8',       # teal
+    'subtract': '#6CC4FF',  # sky
+    'multiply': '#A78BFA',  # violet
+    'divide': '#FFB547',    # amber
+    'inverse': '#FF7AB6',   # pink
+    'reduce': '#B5E36B',    # lime
+}
+LOGO = ('#62E0C8', '#A78BFA', '#FFB547', '#FF7AB6')   # the four tiles of the GF2M mark
 
 OPERATIONS = [  # key, label on the control, caption under it
     ('add', '+', 'Addition: A + B, which is bitwise XOR'),
@@ -92,25 +106,38 @@ def pick_font(root, names, fallback):
 
 
 class Card(tk.Canvas):
-    """A soft white rounded card on the window background. Put content in .inner.
-    With fill=True the inner frame takes the card's full height (for the Steps card)."""
+    """A rounded navy card on the window background. Put content in .inner.
+    With fill=True the inner frame takes the card's full height (for the Steps card).
+    set_accent(colour) gives it a coloured border and a glowing top edge."""
 
     def __init__(self, parent, pad=20, fill=False):
         super().__init__(parent, bg=WINDOW, highlightthickness=0, bd=0, height=40)
-        self.pad, self.fill = pad, fill
+        self.pad, self.fill, self.accent = pad, fill, None
         self.inner = tk.Frame(self, bg=CARD)
         self.win = self.create_window(pad, pad, window=self.inner, anchor='nw')
         self.bind('<Configure>', self._layout)
         if not fill:
             self.inner.bind('<Configure>', self._fit)
 
-    def _layout(self, e):
+    def _layout(self, e=None):
+        w, h = (e.width, e.height) if e else (self.winfo_width(), self.winfo_height())
+        if w < 10:
+            return
         self.delete('shape')
-        round_rect(self, 0, 0, e.width - 1, e.height - 1, 12, fill=CARD, outline=HAIR, tags='shape')
+        if self.accent:
+            round_rect(self, 0, 0, w - 1, h - 1, 12, fill=self.accent, outline='', tags='shape')
+            round_rect(self, 2, 5, w - 3, h - 3, 10, fill=CARD, outline='', tags='shape')
+        else:
+            round_rect(self, 0, 0, w - 1, h - 1, 12, fill=CARD, outline=HAIR, tags='shape')
         self.tag_lower('shape')
-        self.itemconfig(self.win, width=max(1, e.width - 2 * self.pad))
+        self.itemconfig(self.win, width=max(1, w - 2 * self.pad))
         if self.fill:
-            self.itemconfig(self.win, height=max(1, e.height - 2 * self.pad))
+            self.itemconfig(self.win, height=max(1, h - 2 * self.pad))
+
+    def set_accent(self, color):
+        if color != self.accent:
+            self.accent = color
+            self._layout()
 
     def _fit(self, _e):
         want = self.inner.winfo_reqheight() + 2 * self.pad
@@ -122,10 +149,11 @@ class Segmented(tk.Canvas):
     """A macOS-style segmented control: grey track, raised white thumb on the chosen item.
     Click, or Tab to it and use the arrow keys."""
 
-    def __init__(self, parent, items, command, font, bg=CARD, height=34, width=None):
+    def __init__(self, parent, items, command, font, bg=CARD, height=34, width=None, colors=None):
         super().__init__(parent, bg=bg, highlightthickness=0, bd=0, height=height,
                          width=width or 200, takefocus=1, cursor='hand2')
         self.items, self.command, self.font = items, command, font
+        self.colors = colors or {}        # value -> vivid thumb colour (the operation picker)
         self.value, self.hover, self.h = items[0][0], None, height
         self.bind('<Configure>', lambda e: self.redraw())
         self.bind('<Button-1>', self._click)
@@ -177,23 +205,30 @@ class Segmented(tk.Canvas):
         for i, (value, label, *_) in enumerate(self.items):
             x1, x2 = 3 + i * seg, 3 + (i + 1) * seg
             selected = value == self.value
+            vivid = self.colors.get(value)
             if selected:
-                round_rect(self, x1, 3, x2, h - 4, 7, fill=CARD, outline=THUMB_EDGE)
+                round_rect(self, x1, 3, x2, h - 4, 7, fill=vivid or THUMB, outline=vivid or THUMB_EDGE)
             elif i and self.items[i - 1][0] != self.value:
-                self.create_line(x1, 10, x1, h - 10, fill=THUMB_EDGE)
-            color = TEXT if selected or i == self.hover else TEXT2
+                self.create_line(x1, 10, x1, h - 10, fill=HAIR)
+            if selected:
+                color = INK if vivid else TEXT
+            elif i == self.hover:
+                color = vivid or TEXT
+            else:
+                color = TEXT2
             self.create_text((x1 + x2) / 2, h / 2 - 1, text=label, font=self.font, fill=color)
 
 
 class Pill(tk.Canvas):
     """A small rounded button (used for the demo examples)."""
 
-    def __init__(self, parent, text, command, font, bg=WINDOW):
+    def __init__(self, parent, text, command, font, bg=WINDOW, dot=None, widest=None):
         f = tkfont.Font(parent, font=font)
-        w, h = f.measure(text) + 28, f.metrics('linespace') + 14
+        w, h = f.measure(widest or text) + 28 + (14 if dot else 0), f.metrics('linespace') + 14
         super().__init__(parent, bg=bg, width=w, height=h, highlightthickness=0, bd=0,
                          takefocus=1, cursor='hand2')
         self.text, self.font, self.command, self.w, self.h, self.hover = text, font, command, w, h, False
+        self.dot = dot
         self.bind('<Button-1>', lambda e: command())
         for key in ('<space>', '<Return>'):
             self.bind(key, lambda e: command())
@@ -207,12 +242,22 @@ class Pill(tk.Canvas):
         self.hover = hover
         self.redraw()
 
+    def set_text(self, text):
+        self.text = text
+        self.redraw()
+
     def redraw(self):
         self.delete('all')
         focused = self.focus_get() is self
-        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=TRACK if self.hover else CARD,
-                   outline=ACCENT if focused else THUMB_EDGE, width=2 if focused else 1)
-        self.create_text(self.w / 2, self.h / 2, text=self.text, font=self.font, fill=TEXT)
+        edge = ACCENT if focused else (self.dot if self.hover and self.dot else THUMB_EDGE)
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=THUMB if self.hover else CARD,
+                   outline=edge, width=2 if focused else 1)
+        x = self.w / 2
+        if self.dot:
+            r, cx = 4, 16
+            self.create_oval(cx - r, self.h / 2 - r, cx + r, self.h / 2 + r, fill=self.dot, outline='')
+            x += 7
+        self.create_text(x, self.h / 2, text=self.text, font=self.font, fill=TEXT)
 
 
 class InputField(tk.Canvas):
@@ -221,7 +266,7 @@ class InputField(tk.Canvas):
     def __init__(self, parent, var, font, height=42):
         super().__init__(parent, bg=CARD, highlightthickness=0, bd=0, height=height)
         self.h, self.state = height, 'normal'
-        self.entry = tk.Entry(self, textvariable=var, font=font, bg=CARD, fg=TEXT, relief='flat', bd=0,
+        self.entry = tk.Entry(self, textvariable=var, font=font, bg=FIELD, fg=TEXT, relief='flat', bd=0,
                               highlightthickness=0, insertbackground=TEXT, selectbackground=ACCENT_SOFT,
                               selectforeground=TEXT, disabledbackground=CODE_BG, disabledforeground=TEXT3)
         self.win = self.create_window(14, height / 2, window=self.entry, anchor='w')
@@ -246,12 +291,12 @@ class InputField(tk.Canvas):
             round_rect(self, 0, 0, w - 1, h - 1, 9, fill=CODE_BG, outline=HAIR, tags='ring')
         elif self.state == 'error':
             round_rect(self, 0, 0, w - 1, h - 1, 9, fill=ERROR_SOFT, outline='', tags='ring')
-            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=CARD, outline=ERROR, width=2, tags='ring')
+            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=FIELD, outline=ERROR, width=2, tags='ring')
         elif focused:
             round_rect(self, 0, 0, w - 1, h - 1, 9, fill=ACCENT_SOFT, outline='', tags='ring')
-            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=CARD, outline=ACCENT, width=2, tags='ring')
+            round_rect(self, 2, 2, w - 3, h - 3, 8, fill=FIELD, outline=ACCENT, width=2, tags='ring')
         else:
-            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=CARD, outline=THUMB_EDGE, tags='ring')
+            round_rect(self, 0, 0, w - 1, h - 1, 9, fill=FIELD, outline=HAIR, tags='ring')
         self.tag_lower('ring')
         self.itemconfig(self.win, width=w - 28)
 
@@ -283,11 +328,12 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         self.title('GF2M')
-        try:   # keep the title bar light even when macOS is in dark mode
-            self.tk.call('::tk::unsupported::MacWindowStyle', 'appearance', self._w, 'aqua')
+        try:   # a dark title bar, to match the navy window
+            self.tk.call('::tk::unsupported::MacWindowStyle', 'appearance', self._w, 'darkaqua')
         except tk.TclError:
             pass
         self.configure(bg=WINDOW)
+        self._style_scrollbars()
         self.geometry('1280x740')
         self.minsize(1180, 700)
         sans = tkfont.nametofont('TkDefaultFont').actual()['family']   # SF Pro / Segoe UI / DejaVu Sans
@@ -315,6 +361,35 @@ class App(tk.Tk):
         self.field_a.entry.focus_set()
         self.field_a.entry.icursor('end')
 
+    def _style_scrollbars(self):
+        """Slim navy scrollbars: the native ones are white and glare on the dark window."""
+        style = ttk.Style(self)
+        style.theme_use('clam')            # the one built-in theme whose colours can be set everywhere
+        for orient in ('Vertical', 'Horizontal'):
+            name = f'Dark.{orient}.TScrollbar'
+            style.configure(name, troughcolor=CARD, background=THUMB, bordercolor=CARD, lightcolor=THUMB,
+                            darkcolor=THUMB, arrowcolor=TEXT2, gripcount=0, arrowsize=10)
+            style.map(name, background=[('active', THUMB_EDGE)])
+
+    def _wordmark(self, parent):
+        """The name as it reads aloud, "GF 2 to the m": GF2 with a raised italic m."""
+        box = tk.Frame(parent, bg=parent.cget('bg'))
+        self.label(box, 'GF2', 'app').pack(side='left', anchor='s')
+        family, size = self.f['app'][0], self.f['app'][1]
+        tk.Label(box, text='m', font=(family, round(size * 0.62), 'bold', 'italic'), fg=TEXT,
+                 bg=parent.cget('bg'), padx=0, bd=0, highlightthickness=0).pack(side='left', anchor='n', padx=(1, 0))
+        return box
+
+    def _logo(self, parent):
+        """The GF2M mark: four rounded tiles, one per operation colour, like the bits of a field element."""
+        size, gap = 13, 4
+        c = tk.Canvas(parent, width=2 * size + gap, height=2 * size + gap, bg=parent.cget('bg'),
+                      highlightthickness=0, bd=0)
+        for i, color in enumerate(LOGO):
+            x, y = (i % 2) * (size + gap), (i // 2) * (size + gap)
+            round_rect(c, x, y, x + size, y + size, 4, fill=color)
+        return c
+
     def label(self, parent, text='', font='body', fg=TEXT, **kw):
         for key, value in (('padx', 0), ('bd', 0), ('highlightthickness', 0)):
             kw.setdefault(key, value)   # no hidden padding, so text edges line up with the controls
@@ -327,7 +402,8 @@ class App(tk.Tk):
 
         bar = tk.Frame(page, bg=WINDOW)
         bar.pack(fill='x', pady=(0, 18))
-        self.label(bar, 'GF2M', 'app').pack(side='left')
+        self._logo(bar).pack(side='left', padx=(0, 10))
+        self._wordmark(bar).pack(side='left')
         self.modulus_label = self.label(bar, '', 'subtitle', TEXT2)
         self.modulus_label.pack(side='left', padx=(14, 0), pady=(4, 0))
         self.format_seg = Segmented(bar, [('Hexadecimal', 'Hex'), ('Binary', 'Binary')], self.set_mode,
@@ -363,7 +439,7 @@ class App(tk.Tk):
         card.pack(fill='x')
         c = card.inner
         self.op_seg = Segmented(c, [(k, lab) for k, lab, _ in OPERATIONS], self.set_operation,
-                                self.f['seg_op'], height=38)
+                                self.f['seg_op'], height=38, colors=OP_COLORS)
         self.op_seg.pack(fill='x')
         self.op_caption = self.label(c, '', 'body', TEXT2, anchor='w')
         self.op_caption.pack(fill='x', pady=(8, 0))
@@ -401,13 +477,18 @@ class App(tk.Tk):
         return row, field, hint, note, head
 
     def _build_result(self, parent):
-        card = Card(parent)
+        card = self.result_card = Card(parent)
         card.pack(fill='x', pady=(16, 0))
         c = card.inner
         self.expr_label = self.label(c, '', 'expr', TEXT2, anchor='w')
         self.expr_label.pack(fill='x')
-        self.answer_label = self.label(c, '', 'answer', ACCENT, anchor='w')
-        self.answer_label.pack(fill='x')
+        row = tk.Frame(c, bg=CARD)
+        row.pack(fill='x')
+        self.answer_label = self.label(row, '', 'answer', ACCENT, anchor='w')
+        self.answer_label.pack(side='left', fill='x', expand=True)
+        self.copy_pill = Pill(row, 'Copy', self.copy_result, self.f['small'], bg=CARD, widest='Copied ✓')
+        self.copy_pill.pack(side='right')
+        self._copy_reset = None
         self.answer_note = self.label(c, '', 'body', TEXT2, anchor='w', justify='left')
         self.answer_note.pack(fill='x')
         wrap_to_width(self.answer_note)
@@ -419,7 +500,8 @@ class App(tk.Tk):
         row = tk.Frame(box, bg=WINDOW)
         row.pack(fill='x')
         for text, op, a, b in EXAMPLES:
-            Pill(row, text, lambda op=op, a=a, b=b: self.load_example(op, a, b), self.f['small']).pack(
+            Pill(row, text, lambda op=op, a=a, b=b: self.load_example(op, a, b), self.f['small'],
+                 dot=OP_COLORS[op]).pack(
                 side='left', padx=(0, 8))
 
     def _build_steps(self, parent):
@@ -439,8 +521,8 @@ class App(tk.Tk):
         self._build_tutor(self.tutor_view)
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
-        ys = tk.Scrollbar(frame)
-        xs = tk.Scrollbar(frame, orient='horizontal')
+        ys = ttk.Scrollbar(frame, style='Dark.Vertical.TScrollbar')
+        xs = ttk.Scrollbar(frame, orient='horizontal', style='Dark.Horizontal.TScrollbar')
         t = self.work = tk.Text(frame, wrap='none', width=40, height=10, bg=CARD, fg=TEXT, relief='flat', bd=0,
                                 highlightthickness=0, padx=0, pady=0, cursor='arrow', insertwidth=0,
                                 selectbackground=ACCENT_SOFT, selectforeground=TEXT, font=self.f['prose'],
@@ -474,7 +556,7 @@ class App(tk.Tk):
         log.pack(fill='both', expand=True)
         log.grid_rowconfigure(0, weight=1)
         log.grid_columnconfigure(0, weight=1)
-        ys = tk.Scrollbar(log)
+        ys = ttk.Scrollbar(log, style='Dark.Vertical.TScrollbar')
         t = self.chat = tk.Text(log, wrap='word', width=40, height=10, bg=CARD, fg=TEXT, relief='flat', bd=0,
                                 highlightthickness=0, padx=0, pady=0, cursor='arrow', insertwidth=0,
                                 selectbackground=ACCENT_SOFT, selectforeground=TEXT, font=self.f['prose'],
@@ -716,6 +798,19 @@ class App(tk.Tk):
         self.a.set(b)
         self.b.set(a)
 
+    def copy_result(self):
+        """Put the answer on the clipboard exactly as shown (hex or binary), and say so on the button."""
+        answer = self.answer_label.cget('text')
+        if answer in ('', '—'):
+            return
+        self.clipboard_clear()
+        self.clipboard_append(answer)
+        self.update_idletasks()
+        self.copy_pill.set_text('Copied ✓')
+        if self._copy_reset:
+            self.after_cancel(self._copy_reset)
+        self._copy_reset = self.after(1400, lambda: self.copy_pill.set_text('Copy'))
+
     def load_example(self, op, a, b):
         if self.mode != 'Hexadecimal':
             self.set_mode('Hexadecimal')   # rewrites B too, so an operand the example leaves alone stays valid
@@ -758,7 +853,10 @@ class App(tk.Tk):
         self._pending = None
         f = Field(self.m)
         op, unary = self.op, self.op in UNARY
+        color = OP_COLORS[op]
         self.op_caption.config(text=CAPTION[op])
+        self.work.tag_config('stepno', foreground=color)
+        self.work.tag_config('code_out', foreground=color)
         self.modulus_label.config(text=f'GF(2{sup(f.m)})   ·   p(x) = {pretty(polynomial(f.modulus))}')
 
         a, err_a = self.read_operand(self.a.get(), 'A', f, any_degree=(op == 'reduce'))
@@ -783,6 +881,8 @@ class App(tk.Tk):
         if err_a or err_b:
             self.expr_label.config(text='Result')
             self.answer_label.config(text='—', fg=TEXT3)
+            self.result_card.set_accent(None)
+            self.copy_pill.pack_forget()
             self.answer_note.config(text='Fix the highlighted input to see the answer.', fg=TEXT2)
             self.steps_title.config(text='')
             self._render_steps(None)
@@ -791,11 +891,14 @@ class App(tk.Tk):
         result, lines = f.steps(op, a, b)
         expr = self.describe(op, a, b)
         self.expr_label.config(text=f'{expr} =')
+        self.result_card.set_accent(color)
+        if not self.copy_pill.winfo_ismapped():
+            self.copy_pill.pack(side='right')
         if self.mode == 'Binary':
-            self.answer_label.config(text=format(result, f'0{f.m}b'), fg=ACCENT)
+            self.answer_label.config(text=format(result, f'0{f.m}b'), fg=color)
             other = f'Hex 0x{result:X}'
         else:
-            self.answer_label.config(text=f'{result:X}', fg=ACCENT)
+            self.answer_label.config(text=f'{result:X}', fg=color)
             other = f'Binary {format(result, f"0{f.m}b")}'
         self.answer_note.config(text=f'{other}   ·   {pretty(polynomial(result))}', fg=TEXT2)
         self.steps_title.config(text=f'{expr} in GF(2{sup(f.m)})')
