@@ -15,7 +15,7 @@ No `pip install` or external Python packages are needed to run the program.
 
 On first launch a welcome card explains what the app does, who it is for and how to start; the **About** button at the top right opens it again. Tick *Show this every time GF2ᵐ starts* to keep it (the choice is saved in `~/.gf2m.json`; set `GF2M_WELCOME=0` to skip it, e.g. for scripted recordings).
 
-The window is a calm, light utility in the style of the macOS Calculator: the calculation on the left, the worked steps on the right. Everything recalculates as you type; there is no Calculate button.
+The window uses a deep navy theme with one colour per operation (teal +, sky −, violet ×, amber ÷, pink A⁻¹, lime mod p): the chosen operation's colour marks its button, the answer card, the step numbers and the final row of the working. The calculation is on the left and the worked steps on the right. Everything recalculates as you type; there is no Calculate button. A **Copy** button on the answer card copies the result as shown, and hovering any bit in the working lights up its column and names its power of x.
 
 1. **Field and format** (top right): pick the degree m from 2 to 8, and Hex or Binary. The field's irreducible polynomial p(x) is shown next to the app name. Switching format converts what you have already typed.
 2. **Operation**: pick +, −, ×, ÷, A⁻¹ or mod p. The line underneath says what it computes. For A⁻¹ and mod p, B is greyed out (it isn't used) but stays in place, so nothing on screen moves.

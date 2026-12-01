@@ -418,7 +418,7 @@ class App(tk.Tk):
                     self.tk.call('tk', 'scaling', 96 / 72)
             except tk.TclError:
                 pass
-        self.title('GF2M')
+        self.title('GF2ᵐ')
         try:   # a dark title bar, to match the navy window
             self.tk.call('::tk::unsupported::MacWindowStyle', 'appearance', self._w, 'darkaqua')
         except tk.TclError:
@@ -999,6 +999,7 @@ class App(tk.Tk):
 
     # ---- actions -----------------------------------------------------------
     def schedule(self):
+        self._typed = True                    # the inputs changed: wait for a pause before animating
         if self._pending:
             self.after_cancel(self._pending)
         self._pending = self.after(40, self.compute)
@@ -1104,6 +1105,7 @@ class App(tk.Tk):
 
     def compute(self):
         self._pending = None
+        typed, self._typed = getattr(self, '_typed', False), False
         f = Field(self.m)
         op, unary = self.op, self.op in UNARY
         color = OP_COLORS[op]
@@ -1157,7 +1159,7 @@ class App(tk.Tk):
         self.answer_note.config(text=f'{other}   ·   {pretty(polynomial(result))}', fg=TEXT2)
         self._fade_in_answer(color)
         self.steps_title.config(text=f'{expr} in GF(2{sup(f.m)})')
-        self._render_steps(lines)
+        self._render_steps(lines, typed)
 
     def _show_operand(self, field, hint, note, value, error, hint_text):
         hint.config(text=hint_text)
@@ -1182,9 +1184,18 @@ class App(tk.Tk):
     # Pace of the animated working, in milliseconds after each kind of row.
     PACE = {'step': 320, 'row': 170, 'sum': 260, 'xor': 480, 'cancel': 300, 'prose': 140, 'note': 220, 'end': 160}
 
-    def _render_steps(self, lines):
-        """Show the working. A new result plays out row by row; the same result is not replayed."""
+    TYPING_PAUSE = 550                        # ms of no typing before the working animates
+
+    def _render_steps(self, lines, typed=False):
+        """Show the working. A new result plays out row by row; the same result is not replayed.
+        While the user is typing, the animation waits for a pause, so it plays once, for the final value."""
+        if getattr(self, '_typing_job', None):
+            self.after_cancel(self._typing_job)
+            self._typing_job = None
         if lines is not None and lines == getattr(self, '_shown_lines', None):
+            return
+        if typed and lines is not None:
+            self._typing_job = self.after(self.TYPING_PAUSE, lambda: self._render_steps(lines))
             return
         self._shown_lines = lines
         self._play(lines, animate=lines is not None)
