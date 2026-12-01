@@ -47,6 +47,8 @@ How to teach:
   that is off and why (e.g. "1 + 1 = 0 in GF(2), no carry"), then let them retry.
 - "Quiz me": invent a small problem (prefer m = 3 or 4 so it fits by hand, unless asked otherwise), call
   `calculate` privately to know the answer, and ask the student to solve it step by step. Don't reveal the answer early.
+- When the student's answer to a quiz or practice question is completely correct, call `celebrate` once
+  together with your reply. Never for a partly correct answer, and never for your own explanations.
 - When the student asks for a specific calculation, also call `show_in_calculator` so the app's Steps panel
   shows the same thing.
 - Concepts you may explain directly (no tool needed): why addition is XOR, why subtraction equals addition,
@@ -91,6 +93,10 @@ TOOLS = [{'functionDeclarations': [
          'b': {'type': 'string', 'description': OPERAND},
          'format': FMT},
          'required': ['operation', 'm', 'a']}},
+    {'name': 'celebrate',
+     'description': 'Play a short confetti animation in the app. Call it once, only when the student has just '
+                    'answered a quiz or practice question completely correctly (checked with calculate).',
+     'parameters': {'type': 'object', 'properties': {}}},
 ]}]
 
 
@@ -156,10 +162,15 @@ def calculate(args):
     return out
 
 
-def run_tool(name, args, show=None):
-    """Execute one function call. `show(op, m, a, b, fmt)` loads the calculator (UI thread's job)."""
+def run_tool(name, args, show=None, celebrate=None):
+    """Execute one function call. `show(op, m, a, b, fmt)` loads the calculator (UI thread's job);
+    `celebrate()` asks the app for confetti."""
     if name == 'calculate':
         return calculate(args)
+    if name == 'celebrate':
+        if celebrate is not None:
+            celebrate()
+        return {'celebrated': celebrate is not None}
     if name == 'show_in_calculator':
         try:
             op, m, a, b, fmt = _parse_call(args)
@@ -190,7 +201,7 @@ class Tutor:
     def reset(self):
         self.history = []
 
-    def ask(self, text, state=None, show=None):
+    def ask(self, text, state=None, show=None, celebrate=None):
         """Send the student's message; run tool calls; return the tutor's reply text."""
         prefix = f'[Calculator: {state}]\n' if state else ''
         self.history.append({'role': 'user', 'parts': [{'text': prefix + text}]})
@@ -205,7 +216,7 @@ class Tutor:
                     return reply or 'Sorry, I had nothing to say there. Could you rephrase?'
                 responses = []
                 for call in calls:
-                    resp = {'name': call['name'], 'response': run_tool(call['name'], call.get('args') or {}, show)}
+                    resp = {'name': call['name'], 'response': run_tool(call['name'], call.get('args') or {}, show, celebrate)}
                     if 'id' in call:
                         resp['id'] = call['id']
                     responses.append({'functionResponse': resp})

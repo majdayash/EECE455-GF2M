@@ -105,14 +105,50 @@ def pick_font(root, names, fallback):
     return next((installed[n.lower()] for n in names if n.lower() in installed), fallback)
 
 
+def mix(c1, c2, t):
+    """The colour a fraction t of the way from c1 to c2 (both #RRGGBB)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02X%02X%02X' % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def ease(t):
+    return 1 - (1 - t) ** 3           # ease-out cubic: quick start, soft landing
+
+
+class Tween:
+    """Runs step(t) for t from 0 to 1 over `ms` milliseconds on a widget; starting a new one cancels it."""
+    FRAME = 16
+
+    def __init__(self, widget):
+        self.widget, self.job = widget, None
+
+    def run(self, ms, step):
+        self.cancel()
+        frames = max(1, ms // self.FRAME)
+
+        def tick(i=1):
+            t = i / frames
+            step(ease(t))
+            self.job = self.widget.after(self.FRAME, tick, i + 1) if i < frames else None
+        tick()
+
+    def cancel(self):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+
 class Card(tk.Canvas):
     """A rounded navy card on the window background. Put content in .inner.
     With fill=True the inner frame takes the card's full height (for the Steps card).
-    set_accent(colour) gives it a coloured border and a glowing top edge."""
+    set_accent(colour) fades in a coloured border with a thicker top edge."""
 
     def __init__(self, parent, pad=20, fill=False):
         super().__init__(parent, bg=WINDOW, highlightthickness=0, bd=0, height=40)
         self.pad, self.fill, self.accent = pad, fill, None
+        self.edge, self.top = HAIR, 1          # what is drawn now; differs from accent mid-fade
+        self.tween = Tween(self)
         self.inner = tk.Frame(self, bg=CARD)
         self.win = self.create_window(pad, pad, window=self.inner, anchor='nw')
         self.bind('<Configure>', self._layout)
@@ -124,20 +160,26 @@ class Card(tk.Canvas):
         if w < 10:
             return
         self.delete('shape')
-        if self.accent:
-            round_rect(self, 0, 0, w - 1, h - 1, 12, fill=self.accent, outline='', tags='shape')
-            round_rect(self, 2, 5, w - 3, h - 3, 10, fill=CARD, outline='', tags='shape')
-        else:
-            round_rect(self, 0, 0, w - 1, h - 1, 12, fill=CARD, outline=HAIR, tags='shape')
+        side = 2 if self.top > 1 else 1
+        round_rect(self, 0, 0, w - 1, h - 1, 12, fill=self.edge, outline='', tags='shape')
+        round_rect(self, side, self.top, w - 1 - side, h - 1 - side, 11, fill=CARD, outline='', tags='shape')
         self.tag_lower('shape')
         self.itemconfig(self.win, width=max(1, w - 2 * self.pad))
         if self.fill:
             self.itemconfig(self.win, height=max(1, h - 2 * self.pad))
 
     def set_accent(self, color):
-        if color != self.accent:
-            self.accent = color
+        if color == self.accent:
+            return
+        self.accent = color
+        start, end = self.edge, color or HAIR
+        top0, top1 = self.top, 5 if color else 1
+
+        def step(t):
+            self.edge = mix(start, end, t)
+            self.top = round(top0 + (top1 - top0) * t)
             self._layout()
+        self.tween.run(260, step)
 
     def _fit(self, _e):
         want = self.inner.winfo_reqheight() + 2 * self.pad
@@ -146,7 +188,7 @@ class Card(tk.Canvas):
 
 
 class Segmented(tk.Canvas):
-    """A macOS-style segmented control: grey track, raised white thumb on the chosen item.
+    """A segmented control: dark track, a thumb on the chosen item that slides when the choice changes.
     Click, or Tab to it and use the arrow keys."""
 
     def __init__(self, parent, items, command, font, bg=CARD, height=34, width=None, colors=None):
@@ -155,6 +197,8 @@ class Segmented(tk.Canvas):
         self.items, self.command, self.font = items, command, font
         self.colors = colors or {}        # value -> vivid thumb colour (the operation picker)
         self.value, self.hover, self.h = items[0][0], None, height
+        self.pos, self.fill = 0.0, self._thumb_color(self.value)   # thumb position (in items) and colour now
+        self.tween = Tween(self)
         self.bind('<Configure>', lambda e: self.redraw())
         self.bind('<Button-1>', self._click)
         self.bind('<Motion>', self._motion)
@@ -164,9 +208,24 @@ class Segmented(tk.Canvas):
         self.bind('<Left>', lambda e: self._step(-1))
         self.bind('<Right>', lambda e: self._step(1))
 
+    def _thumb_color(self, value):
+        return self.colors.get(value, THUMB)
+
     def set(self, value):
+        keys = [v for v, *_ in self.items]
         self.value = value
-        self.redraw()
+        target, color = float(keys.index(value)), self._thumb_color(value)
+        if not self.winfo_ismapped():         # first layout: no slide
+            self.tween.cancel()
+            self.pos, self.fill = target, color
+            self.redraw()
+            return
+        p0, c0 = self.pos, self.fill
+
+        def step(t):
+            self.pos, self.fill = p0 + (target - p0) * t, mix(c0, color, t)
+            self.redraw()
+        self.tween.run(200, step)
 
     def choose(self, value):
         if value != self.value:
@@ -202,21 +261,21 @@ class Segmented(tk.Canvas):
         round_rect(self, 0, 0, w - 1, h - 1, 9, fill=TRACK, outline=ACCENT if focused else '',
                    width=2 if focused else 1)
         seg = (w - 8) / len(self.items)   # thumbs span 3 .. w-5: a visible 3px inset at both ends
+        vivid = self.fill != THUMB
+        x1 = 3 + self.pos * seg
+        round_rect(self, x1, 3, x1 + seg, h - 4, 7, fill=self.fill, outline=self.fill if vivid else THUMB_EDGE)
         for i, (value, label, *_) in enumerate(self.items):
-            x1, x2 = 3 + i * seg, 3 + (i + 1) * seg
-            selected = value == self.value
-            vivid = self.colors.get(value)
-            if selected:
-                round_rect(self, x1, 3, x2, h - 4, 7, fill=vivid or THUMB, outline=vivid or THUMB_EDGE)
-            elif i and self.items[i - 1][0] != self.value:
-                self.create_line(x1, 10, x1, h - 10, fill=HAIR)
-            if selected:
+            xa, xb = 3 + i * seg, 3 + (i + 1) * seg
+            if i and abs(self.pos - (i - 0.5)) >= 1:       # no divider next to the thumb
+                self.create_line(xa, 10, xa, h - 10, fill=HAIR)
+            under = abs(self.pos - i) < 0.5
+            if under:
                 color = INK if vivid else TEXT
             elif i == self.hover:
-                color = vivid or TEXT
+                color = self.colors.get(value, TEXT)
             else:
                 color = TEXT2
-            self.create_text((x1 + x2) / 2, h / 2 - 1, text=label, font=self.font, fill=color)
+            self.create_text((xa + xb) / 2, h / 2 - 1, text=label, font=self.font, fill=color)
 
 
 class Pill(tk.Canvas):
@@ -550,6 +609,11 @@ class App(tk.Tk):
         t.tag_config('rule', font=(self.mono, 1), background=CODE_RULE, lmargin1=14, lmargincolor=CODE_BG)
         t.tag_config('gap', font=(self.mono, 9))
         t.tag_config('empty', font=self.f['prose'], foreground=TEXT2, spacing1=4)
+        # hovering a bit lights up its whole column (one power of x) through the block
+        t.tag_config('colhl', background=THUMB, foreground=TEXT)
+        t.bind('<Motion>', self._hover_bits)
+        t.bind('<Leave>', lambda e: self._clear_bit_hover())
+        self.bit_tip = tk.Label(t, font=self.f['code_b'], bg=ACCENT, fg=INK, padx=6, pady=1, bd=0)
         # reduction: the leading 1 about to be cancelled lights up, then stays struck through
         t.tag_config('lead', background=ACCENT, foreground=INK)
         t.tag_config('cancelled', overstrike=True, foreground=TEXT3)
@@ -657,13 +721,16 @@ class App(tk.Tk):
 
     def _tutor_worker(self, text, state):
         """Runs off the Tk thread: network calls must not freeze the window."""
+        cheers = []
         try:
-            reply, kind = self.tutor.ask(text, state, show=self._show_from_thread), 'tutor'
+            reply, kind = self.tutor.ask(text, state, show=self._show_from_thread,
+                                         celebrate=lambda: cheers.append(True)), 'tutor'
         except tutor.TutorError as e:
             reply, kind = str(e), 'error'
         except Exception as e:   # never leave the panel stuck on "thinking"
             reply, kind = f'Something went wrong: {e}', 'error'
-        self.ui_queue.put(lambda: (self._chat_add(kind, reply), self._set_busy(False)))
+        self.ui_queue.put(lambda: (self._chat_add(kind, reply), self._set_busy(False),
+                                   cheers and kind == 'tutor' and self.confetti()))
 
     def _show_from_thread(self, op, m, a, b, fmt):
         done = threading.Event()
@@ -807,6 +874,16 @@ class App(tk.Tk):
         self.a.set(b)
         self.b.set(a)
 
+    def _fade_in_answer(self, color):
+        """A new answer (or a new operation colour) fades up from the card instead of snapping in."""
+        shown = (self.answer_label.cget('text'), color)
+        if shown == getattr(self, '_answer_shown', None):
+            return
+        self._answer_shown = shown
+        if not hasattr(self, '_answer_tween'):
+            self._answer_tween = Tween(self.answer_label)
+        self._answer_tween.run(280, lambda t: self.answer_label.config(fg=mix(CARD, color, t)))
+
     def copy_result(self):
         """Put the answer on the clipboard exactly as shown (hex or binary), and say so on the button."""
         answer = self.answer_label.cget('text')
@@ -911,6 +988,7 @@ class App(tk.Tk):
             self.answer_label.config(text=f'{result:X}', fg=color)
             other = f'Binary {format(result, f"0{f.m}b")}'
         self.answer_note.config(text=f'{other}   ·   {pretty(polynomial(result))}', fg=TEXT2)
+        self._fade_in_answer(color)
         self.steps_title.config(text=f'{expr} in GF(2{sup(f.m)})')
         self._render_steps(lines)
 
@@ -943,6 +1021,91 @@ class App(tk.Tk):
             return
         self._shown_lines = lines
         self._play(lines, animate=lines is not None)
+
+    def _hover_bits(self, e):
+        """Over a bit in the working: light up that column in every row of the block and name its power of x."""
+        t = self.work
+        line, col = map(int, t.index(f'@{e.x},{e.y}').split('.'))
+        run = self._bit_run(line)
+        if not run or not run[0] <= col < run[1] or t.bbox(f'{line}.{col}') is None:
+            return self._clear_bit_hover()
+        if getattr(self, '_hovered', None) == (line, col):
+            return
+        self._clear_bit_hover()
+        self._hovered = (line, col)
+        bottom = line
+        for step in (-1, 1):                  # walk up and down while the rows share the same columns
+            ln = line if step == 1 else line - 1
+            while self._bit_run(ln) == run:
+                t.tag_add('colhl', f'{ln}.{col}')
+                if step == 1:
+                    bottom = ln
+                ln += step
+        power = run[1] - 1 - col
+        self.bit_tip.config(text={0: '1', 1: 'x'}.get(power, 'x' + sup(power)) + f'  ·  bit {power}',
+                            bg=OP_COLORS[self.op])
+        box = t.bbox(f'{bottom}.{col}') or t.bbox(f'{line}.{col}')
+        x, y, w, h = box                      # just under the column, so no bit is hidden
+        self.bit_tip.place(x=x + w / 2, y=y + h + 6, anchor='n')
+
+    def _bit_run(self, line):
+        """(start, end) columns of the bit string in a working row, or None if the row has none."""
+        t = self.work
+        if line < 1 or not set(t.tag_names(f'{line}.{LABEL}')) & {'code', 'code_dim', 'code_b', 'code_out'}:
+            return None
+        text = t.get(f'{line}.0', f'{line}.end')
+        end = LABEL
+        while end < len(text) and text[end] in '01':
+            end += 1
+        return (LABEL, end) if end - LABEL >= 2 and text[LABEL - 1] == ' ' else None
+
+    def _clear_bit_hover(self):
+        self.work.tag_remove('colhl', '1.0', 'end')
+        self.bit_tip.place_forget()
+        self._hovered = None
+
+    def confetti(self):
+        """A burst of confetti in the operation colours, just under the tutor's latest reply."""
+        import random
+        t = self.chat
+        w = max(200, t.winfo_width() - 8)
+        c = tk.Canvas(t, width=w, height=120, bg=CARD, highlightthickness=0, bd=0)
+        self._bursts = getattr(self, '_bursts', 0) + 1
+        mark = f'confetti{self._bursts}'      # each burst removes only its own strip
+        t.config(state='normal')
+        t.mark_set(mark, 'end-1c')
+        t.mark_gravity(mark, 'left')
+        t.window_create('end', window=c)
+        t.insert('end', '\n')
+        t.config(state='disabled')
+        t.see('end')
+        rng = random.Random()
+        colors = list(OP_COLORS.values())
+        bits = []
+        for _ in range(70):
+            size = rng.uniform(4, 8)
+            item = c.create_rectangle(0, 0, size, size * rng.uniform(1, 1.8), fill=rng.choice(colors), outline='')
+            bits.append([item, w / 2, 104.0, rng.uniform(-7, 7), rng.uniform(-11, -5)])
+
+        def frame(n=0):
+            if not c.winfo_exists():          # the chat was cleared mid-burst
+                return
+            for b in bits:
+                item, x, y, vx, vy = b
+                b[1], b[2], b[4] = x + vx, y + vy, vy + 0.55
+                b[3] *= 0.98
+                c.move(item, b[1] - x, b[2] - y)
+            if n < 70:
+                c.after(16, frame, n + 1)
+            else:                             # done: take the confetti strip out of the chat again
+                t.config(state='normal')
+                t.delete(mark, f'{mark} + 2c')
+                t.mark_unset(mark)
+                t.config(state='disabled')
+                c.destroy()
+        for b in bits:
+            c.move(b[0], b[1], b[2])
+        frame()
 
     def replay_or_skip(self):
         if self._anim:

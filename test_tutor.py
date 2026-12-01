@@ -43,6 +43,16 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(seen, [('divide', 8, 0x57, 0x83, 'hex')])
         self.assertIn('error', tutor.run_tool('nope', {}))
 
+    def test_celebrate(self):
+        fired = []
+        self.assertEqual(tutor.run_tool('celebrate', {}, celebrate=lambda: fired.append(1)), {'celebrated': True})
+        self.assertEqual(fired, [1])
+        self.assertEqual(tutor.run_tool('celebrate', {}), {'celebrated': False})
+        t = FakeTutor([{'role': 'model', 'parts': [{'functionCall': {'name': 'celebrate', 'args': {}}}]},
+                       text('Correct!')])
+        self.assertEqual(t.ask('6', celebrate=lambda: fired.append(2)), 'Correct!')
+        self.assertEqual(fired, [1, 2])
+
 
 class FakeTutor(tutor.Tutor):
     """Replays scripted model turns instead of calling Gemini."""
