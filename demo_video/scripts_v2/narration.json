@@ -1,0 +1,135 @@
+[
+ {
+  "id": "intro",
+  "title": "",
+  "detail": "",
+  "speech": "This is GF two to the m: a calculator for polynomial arithmetic in the binary fields G F of two to the m, for m from two to eight. It does every operation the project asks for, and shows exactly how each answer is found.",
+  "voice": true
+ },
+ {
+  "id": "welcome",
+  "title": "A welcome card on first launch",
+  "detail": "It says what the app does, who it's for and how to start. The About button opens it again.",
+  "speech": "When the app starts, a welcome card explains what it does, who it is for, and how to begin. Let's get started.",
+  "voice": true
+ },
+ {
+  "id": "layout",
+  "title": "Inputs on the left, working on the right",
+  "detail": "Pick an operation and type A and B. Everything recalculates as you type; there is no Calculate button.",
+  "speech": "On the left, you choose an operation and type the two inputs, A and B. The answer appears below, in large type. On the right, the working is shown step by step, exactly as you would do it by hand.",
+  "voice": true
+ },
+ {
+  "id": "fields",
+  "title": "Seven fields, two formats",
+  "detail": "m = 2 … 8, each with the irreducible polynomial p(x) prescribed by the assignment; hexadecimal or binary.",
+  "speech": "At the top, you choose the field, m from two to eight, each with its irreducible polynomial from the assignment, and whether numbers are written in hexadecimal or in binary.",
+  "voice": true
+ },
+ {
+  "id": "add",
+  "title": "Addition is bitwise XOR",
+  "detail": "57 + 83 = D4: bits are added mod 2, so 1 + 1 = 0 and nothing carries.",
+  "speech": "Addition works bit by bit, with no carries, so it is simply XOR. Fifty-seven plus eighty-three is D four. Each operation has its own colour, used for its button, its answer and its steps.",
+  "voice": true
+ },
+ {
+  "id": "sub",
+  "title": "Subtraction is the same operation",
+  "detail": "In GF(2), −1 = +1, so 57 − 83 = D4 as well.",
+  "speech": "In this field, minus one equals plus one, so subtraction is the same operation, and gives the same answer.",
+  "voice": true
+ },
+ {
+  "id": "mul",
+  "title": "Multiplication, step 1: the carry-less product",
+  "detail": "One shifted copy of A for every 1-bit of B, combined with XOR: 2B79, which has degree 13.",
+  "speech": "Multiplication has two steps. First, a carry-less product: one shifted copy of A for every one-bit in B, added with XOR. The product has degree thirteen, which is too large for this field, so it must be reduced modulo p of x.",
+  "voice": true
+ },
+ {
+  "id": "reduce",
+  "title": "Step 2: reduce modulo p(x)",
+  "detail": "Each shifted p(x) cancels the leading 1, shown struck through. 57 × 83 = C1, as in the AES standard.",
+  "speech": "Press Replay to watch the reduction. Each time, the leading one lights up, and a shifted copy of p of x cancels it. What remains is C one: the same answer as the worked example in the AES standard.",
+  "voice": true
+ },
+ {
+  "id": "hover",
+  "title": "Hover a bit to follow its column",
+  "detail": "Each column is one power of x; the label names it and shows which bits are combined.",
+  "speech": "Hover over any bit, and its whole column lights up, labelled with the power of x it stands for. This shows exactly which bits are combined. And the Copy button puts the answer on the clipboard, in the format that is shown.",
+  "voice": true
+ },
+ {
+  "id": "copy",
+  "title": "Copy the result",
+  "detail": "The answer is copied exactly as shown, in hexadecimal or binary.",
+  "speech": "The Copy button puts the answer on the clipboard, in the format that is shown.",
+  "voice": false
+ },
+ {
+  "id": "inverse",
+  "title": "Multiplicative inverse",
+  "detail": "Extended Euclidean algorithm: 53⁻¹ = CA, and the app checks that 53 × CA = 1.",
+  "speech": "The inverse uses the extended Euclidean algorithm. Each row keeps a coefficient, t. When the remainder reaches one, t is the inverse. Fifty-three inverse is C A, and the app checks that fifty-three times C A equals one.",
+  "voice": true
+ },
+ {
+  "id": "divide",
+  "title": "Division = multiply by the inverse",
+  "detail": "83⁻¹ = 80, so 57 ÷ 83 = 57 × 80 = 38, checked by 38 × 83 = 57.",
+  "speech": "Division is multiplication by the inverse. The app first inverts eighty-three, which gives eighty, and then multiplies. Fifty-seven divided by eighty-three is thirty-eight, and the last line checks it by multiplying back.",
+  "voice": true
+ },
+ {
+  "id": "modp",
+  "title": "Modulo reduction, any length",
+  "detail": "1FFFF mod p(x) = 6B, by the same long division used in multiplication.",
+  "speech": "Modulo reduction accepts a polynomial of any length. With one click on an example, one F F F F reduces to six B.",
+  "voice": true
+ },
+ {
+  "id": "binary",
+  "title": "Binary, and a smaller field",
+  "detail": "Inputs convert automatically. In GF(2³): 110 × 101 = 100, that is 6 × 5 = 4.",
+  "speech": "Switching to binary converts the inputs automatically. Here is a smaller field, G F of eight, in binary: one one zero, times one zero one, is one zero zero. In other words, six times five equals four.",
+  "voice": true
+ },
+ {
+  "id": "div0",
+  "title": "Errors are explained, not hidden",
+  "detail": "Division by 0 is rejected, because 0 has no multiplicative inverse.",
+  "speech": "Mistakes are explained, not hidden. Dividing by zero is rejected, because zero has no inverse. A value too large for the field is flagged, and so is a character that is not a valid digit. The message says exactly what to fix.",
+  "voice": true
+ },
+ {
+  "id": "badinput",
+  "title": "Invalid input is caught",
+  "detail": "1F doesn't fit in GF(2⁴), and “G” isn't a hex digit. The message says what to fix.",
+  "speech": "A value too large for the field is flagged, and so is a character that is not a valid digit. The message says exactly what to fix.",
+  "voice": false
+ },
+ {
+  "id": "galois",
+  "title": "Ask Galois, the built-in AI tutor",
+  "detail": "It explains the result in plain words. Every number it quotes comes from the app's own verified code.",
+  "speech": "Stuck? Ask Gal-wah, the built-in AI tutor, named after Évariste Gal-wah. The G F in GF stands for Galois Field. It explains the current result in plain words. The AI never does the arithmetic itself: every number it quotes is computed by the app's own verified code.",
+  "voice": true
+ },
+ {
+  "id": "quiz",
+  "title": "Practice with a quiz",
+  "detail": "Galois sets a problem, then checks the answer against the app's own calculation.",
+  "speech": "Galois can also quiz you, and check your answer.",
+  "voice": true
+ },
+ {
+  "id": "end",
+  "title": "",
+  "detail": "",
+  "speech": "GF two to the m: six operations, seven fields, binary and hexadecimal, every result explained step by step, and every operand pair of every field verified, with zero mismatches.",
+  "voice": true
+ }
+]
