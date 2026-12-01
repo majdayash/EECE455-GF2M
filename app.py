@@ -14,7 +14,7 @@ import threading
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
-from gf2m import Field, polynomial, parse_input
+from gf2m import LABEL, Field, polynomial, parse_input
 import tutor
 
 # Palette: the presentation deck's deep navy, with one vivid colour per operation.
@@ -515,6 +515,8 @@ class App(tk.Tk):
         self.view_seg.pack(side='left')
         self.steps_title = self.label(head, '', 'body', TEXT2)
         self.steps_title.pack(side='left', padx=(14, 0))
+        self.replay_pill = Pill(head, '▶ Replay', self.replay_or_skip, self.f['small'], bg=CARD, widest='▶ Replay')
+        self._anim, self._events = None, []
         frame = self.steps_view = tk.Frame(c, bg=CARD)
         frame.pack(fill='both', expand=True, pady=(12, 0))
         self.tutor_view = tk.Frame(c, bg=CARD)
@@ -548,6 +550,10 @@ class App(tk.Tk):
         t.tag_config('rule', font=(self.mono, 1), background=CODE_RULE, lmargin1=14, lmargincolor=CODE_BG)
         t.tag_config('gap', font=(self.mono, 9))
         t.tag_config('empty', font=self.f['prose'], foreground=TEXT2, spacing1=4)
+        # reduction: the leading 1 about to be cancelled lights up, then stays struck through
+        t.tag_config('lead', background=ACCENT, foreground=INK)
+        t.tag_config('cancelled', overstrike=True, foreground=TEXT3)
+        self._shown_lines = None
 
     # ---- tutor -------------------------------------------------------------
     def _build_tutor(self, c):
@@ -611,12 +617,15 @@ class App(tk.Tk):
         if view == 'tutor':
             self.steps_view.pack_forget()
             self.steps_title.pack_forget()
+            self.replay_pill.pack_forget()
             self.tutor_view.pack(fill='both', expand=True, pady=(12, 0))
             if self.tutor.ready:
                 self.chat_field.entry.focus_set()
         else:
             self.tutor_view.pack_forget()
             self.steps_title.pack(side='left', padx=(14, 0))
+            if self._shown_lines is not None:
+                self.replay_pill.pack(side='right')
             self.steps_view.pack(fill='both', expand=True, pady=(12, 0))
 
     def calculator_state(self):
@@ -857,6 +866,7 @@ class App(tk.Tk):
         self.op_caption.config(text=CAPTION[op])
         self.work.tag_config('stepno', foreground=color)
         self.work.tag_config('code_out', foreground=color)
+        self.work.tag_config('lead', background=color)
         self.modulus_label.config(text=f'GF(2{sup(f.m)})   ·   p(x) = {pretty(polynomial(f.modulus))}')
 
         a, err_a = self.read_operand(self.a.get(), 'A', f, any_degree=(op == 'reduce'))
@@ -924,51 +934,139 @@ class App(tk.Tk):
     SKIP = ('Field:', 'Modulus:', 'A = ', 'B = ', 'Result:', 'Binary:', 'Hexadecimal:')
     PROSE = ('Row i', 'r reached', 'B = 0', 'B⁻¹ = 0', 'Degree', 'The value is', '(Degree')
 
+    # Pace of the animated working, in milliseconds after each kind of row.
+    PACE = {'step': 320, 'row': 170, 'sum': 260, 'xor': 480, 'cancel': 300, 'prose': 140, 'note': 220, 'end': 160}
+
     def _render_steps(self, lines):
+        """Show the working. A new result plays out row by row; the same result is not replayed."""
+        if lines is not None and lines == getattr(self, '_shown_lines', None):
+            return
+        self._shown_lines = lines
+        self._play(lines, animate=lines is not None)
+
+    def replay_or_skip(self):
+        if self._anim:
+            self._finish_animation()
+        elif self._shown_lines is not None:
+            self._play(self._shown_lines, animate=True)
+
+    def _play(self, lines, animate):
         t = self.work
+        self._stop_animation()
         t.config(state='normal')
         t.delete('1.0', 'end')
+        t.config(state='disabled')
         if lines is None:
-            t.insert('end', 'The steps appear here once the inputs are valid.', 'empty')
-            t.config(state='disabled')
+            self._write([('The steps appear here once the inputs are valid.', 'empty')])
+            self.replay_pill.pack_forget()
             return
-        step = 0
+        if not self.replay_pill.winfo_ismapped() and self.view_seg.value == 'steps':
+            self.replay_pill.pack(side='right')
+        self._events = self._script(lines)
+        if animate:
+            self.replay_pill.set_text('Skip »')
+            self._advance()
+        else:
+            self._finish_animation()
+
+    def _stop_animation(self):
+        if self._anim:
+            self.after_cancel(self._anim)
+        self._anim = None
+
+    def _finish_animation(self):
+        """Write every remaining row at once (Skip, or a result shown without animation)."""
+        self._stop_animation()
+        while self._events:
+            self._run_event(self._events.pop(0))
+        self.replay_pill.set_text('▶ Replay')
+
+    def _advance(self):
+        self._anim = None
+        if not self._events:
+            self.replay_pill.set_text('▶ Replay')
+            return
+        event = self._events.pop(0)
+        self._run_event(event)
+        self.work.see('end')
+        self._anim = self.after(event['delay'], self._advance)
+
+    def _write(self, pieces):
+        t = self.work
+        t.config(state='normal')
+        for text, tag in pieces:
+            t.insert('end', text, tag)
+        t.config(state='disabled')
+
+    def _run_event(self, event):
+        t = self.work
+        if event.get('lead'):                 # light up the leading 1 that this p(x)·xᵏ row will cancel
+            self._lead = []
+        line = int(t.index('end-1c').split('.')[0])
+        self._write(event['pieces'])
+        if event.get('value'):                # a row whose leading 1 the next reduction step targets
+            self._value_line = (line, event['value'])
+        if event.get('lead') and self._value_line:
+            for ln, text in (self._value_line, (line, event['lead'])):
+                col = self._lead_col(text)
+                if col is not None:
+                    t.tag_add('lead', f'{ln}.{col}', f'{ln}.{col + 1}')
+                    self._lead.append((ln, col))
+        if event.get('cancel'):               # the XOR happened: those two 1s are now struck through
+            for ln, col in getattr(self, '_lead', []):
+                t.tag_remove('lead', f'{ln}.{col}', f'{ln}.{col + 1}')
+                t.tag_add('cancelled', f'{ln}.{col}', f'{ln}.{col + 1}')
+            self._lead = []
+
+    @staticmethod
+    def _lead_col(row):
+        i = row.find('1', LABEL)
+        return i if i >= 0 else None
+
+    def _script(self, lines):
+        """Turn the explanation into timed events: one per heading, row or remark."""
+        pace, events, step = self.PACE, [], 0
+        self._value_line, self._lead = None, []
         for entry in lines:
             if entry.startswith(self.SKIP):
                 continue
             first, *rows = entry.split('\n')
             if not rows:                       # a one-line remark: a check, a quotient, a bridge
-                t.insert('end', pretty(first) + '\n', 'note')
-                t.insert('end', '\n', 'gap')
+                events.append({'pieces': [(pretty(first) + '\n', 'note'), ('\n', 'gap')], 'delay': pace['note']})
                 continue
             step += 1
             title, desc = self._split_title(first)
-            t.insert('end', f'Step {step}   ', 'stepno')
-            t.insert('end', pretty(title) + '\n', 'title')
-            if desc:
-                t.insert('end', pretty(desc) + '\n', 'desc')
-            else:
-                t.insert('end', '\n', 'gap')
-            t.insert('end', '\n', 'pad')
-            for row in rows:
+            head = [(f'Step {step}   ', 'stepno'), (pretty(title) + '\n', 'title')]
+            head += [(pretty(desc) + '\n', 'desc')] if desc else [('\n', 'gap')]
+            events.append({'pieces': head + [('\n', 'pad')], 'delay': pace['step']})
+            reduction = any(r.startswith('xor') and 'p·' in r for r in rows)
+            for i, row in enumerate(rows):
                 if row.startswith(self.PROSE):
-                    t.insert('end', pretty(row) + '\n', 'prose')
+                    events.append({'pieces': [(pretty(row) + '\n', 'prose')], 'delay': pace['prose']})
                 elif row.startswith('Step '):
-                    t.insert('end', row + '\n', 'th')
-                    t.insert('end', '\n', 'rule')
+                    events.append({'pieces': [(row + '\n', 'th'), ('\n', 'rule')], 'delay': pace['row']})
                 elif not row.strip('- '):
                     continue
                 elif row.startswith('='):
-                    t.insert('end', row + '\n', 'code_out' if '   = 0x' in row else 'code_b')
+                    tag = 'code_out' if '   = 0x' in row else 'code_b'
+                    event = {'pieces': [(row + '\n', tag)], 'delay': pace['cancel' if reduction else 'sum']}
+                    if reduction:
+                        event.update(value=row, cancel=True)
+                    events.append(event)
                 elif row.startswith('xor'):
-                    t.insert('end', row + '\n', 'code_dim')
+                    event = {'pieces': [(row + '\n', 'code_dim')], 'delay': pace['xor']}
+                    if 'p·' in row:
+                        event['lead'] = row
+                    events.append(event)
                 elif '  1  (0x1)' in row:      # the Euclid row where the remainder reaches 1
-                    t.insert('end', row + '\n', 'code_b')
+                    events.append({'pieces': [(row + '\n', 'code_b')], 'delay': pace['row']})
                 else:
-                    t.insert('end', row + '\n', 'code')
-            t.insert('end', '\n', 'pad')
-            t.insert('end', '\n', 'gap')
-        t.config(state='disabled')
+                    event = {'pieces': [(row + '\n', 'code')], 'delay': pace['row']}
+                    if reduction and i == 0:   # the value about to be reduced
+                        event['value'] = row
+                    events.append(event)
+            events.append({'pieces': [('\n', 'pad'), ('\n', 'gap')], 'delay': pace['end']})
+        return events
 
     @staticmethod
     def _split_title(line):

@@ -19,7 +19,7 @@ The window is a calm, light utility in the style of the macOS Calculator: the ca
 2. **Operation**: pick +, −, ×, ÷, A⁻¹ or mod p. The line underneath says what it computes. For A⁻¹ and mod p, B is greyed out (it isn't used) but stays in place, so nothing on screen moves.
 3. **A and B**: type the values. The polynomial each one represents is shown under it. Typing `+ - * /` in A picks that operation and jumps to B, like a calculator. For field arithmetic A and B must fit in m bits; **mod p** accepts any length.
 4. **Result**: the expression, the answer in large type, and the other format and polynomial under it.
-5. **Steps**: the working as done by hand: the XOR column for addition and subtraction, the shifted partial products of the carry-less multiplication, each `p(x)·xᵏ` cancellation of the reduction, and the extended-Euclidean table (q, r, t per row) for inverses and division.
+5. **Steps**: the working as done by hand: the XOR column for addition and subtraction, the shifted partial products of the carry-less multiplication, each `p(x)·xᵏ` cancellation of the reduction, and the extended-Euclidean table (q, r, t per row) for inverses and division. Each new result plays out row by row: in a reduction, the leading 1 about to be cancelled lights up in the operation's colour and then stays struck through. **Skip »** shows everything at once; **▶ Replay** plays it again.
 
 6. **Tutor** (the Steps | Tutor switch above the steps): an AI tutor that explains the current result, teaches any operation one step at a time, quizzes you and checks your answers. See *AI tutor* below.
 
