@@ -58,8 +58,8 @@ The Ask Galois tab is a chat with Galois, a tutor powered by Google Gemini. The 
 - `gf2m.py` — mathematical implementation (separate from GUI)
 - `test_gf2m.py` — unit and randomized property tests
 - `test_tutor.py` — offline tests of the tutor's tools and conversation loop (no network)
-- `REPORT_v2.pdf` — written technical report
-- `PRESENTATION_v2.pptx` — slide deck for the live presentation
+- `REPORT.pdf` — written technical report
+- `PRESENTATION.pptx` — slide deck for the live presentation
 
 ## Testing
 
