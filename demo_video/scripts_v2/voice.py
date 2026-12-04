@@ -8,7 +8,7 @@ import base64, difflib, hashlib, json, os, re, subprocess, sys, time, urllib.err
 WORK, KEY = sys.argv[1], open(sys.argv[2]).read().strip()
 V = os.path.join(WORK, 'voice'); os.makedirs(V, exist_ok=True)
 API = 'https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent'
-TTS_MODEL, VOICE = 'gemini-3.1-flash-tts-preview', 'Kore'
+TTS_MODEL, VOICE = os.environ.get('TTS_MODEL', 'gemini-3.1-flash-tts-preview'), 'Kore'
 STYLE = 'Read aloud in a clear, warm, steady teaching voice, at a relaxed pace:\n'
 
 
@@ -20,6 +20,9 @@ def call(model, body, timeout=120):
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
+            msg = e.read().decode()
+            if e.code == 429 and 'PerDay' in msg:
+                raise SystemExit('daily voice quota still used up: ' + msg[:160])
             if e.code in (429, 500, 503):
                 time.sleep(8 * (attempt + 1))
                 continue
@@ -67,7 +70,10 @@ def duration(wav):
 beats = json.load(open(os.path.join(WORK, 'narration.json')))
 cache_path = os.path.join(V, 'durations.json')
 cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+ONLY = set(sys.argv[3].split(',')) if len(sys.argv) > 3 else None
 for b in beats:
+    if not b.get('voice', True) or (ONLY and b['id'] not in ONLY):
+        continue
     h = hashlib.sha1((VOICE + TTS_MODEL + b['speech']).encode()).hexdigest()[:12]
     wav = os.path.join(V, f"{b['id']}.wav")
     if cache.get(b['id'], {}).get('hash') == h and os.path.exists(wav):
@@ -80,7 +86,7 @@ for b in beats:
         if score > best:
             best = score
             os.replace(wav + '.try.wav', wav)
-        if score >= 0.9:
+        if score >= 0.88:
             break
         print(f"  retry {b['id']}: match {score:.2f}: {heard[:90]}")
     score = best
